@@ -1,0 +1,468 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.ServiceProcess;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+
+namespace TiBackUp
+{
+    internal static class App
+    {
+        [STAThread]
+        private static void Main(string[] args)
+        {
+            if (args.Length == 1 && args[0] == "--service")
+            {
+                ServiceBase.Run(new BackupService());
+                return;
+            }
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            try { Application.Run(new Dashboard()); }
+            catch (Exception error) { MessageBox.Show(error.Message, "TiBackUp"); }
+        }
+    }
+
+    internal sealed class Dashboard : Form
+    {
+        private readonly ListBox jobs = new ListBox { Dock = DockStyle.Fill };
+        private readonly ListBox copies = new ListBox { Dock = DockStyle.Fill, HorizontalScrollbar = true };
+        private readonly TextBox log = new TextBox { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true,
+            WordWrap = false, ScrollBars = ScrollBars.Both };
+        private readonly Label status = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft };
+        private readonly Timer timer = new Timer { Interval = 3000 };
+        private bool updating, readingCopies;
+        private long logLength = -1;
+        private Job Selected { get { return jobs.SelectedItem as Job; } }
+
+        internal Dashboard()
+        {
+            Text = "TiBackUp 1.3.1";
+            Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+            Font = new Font("Segoe UI", 10);
+            ClientSize = new Size(960, 610);
+            MinimumSize = new Size(800, 470);
+            StartPosition = FormStartPosition.CenterScreen;
+            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(16), ColumnCount = 2 };
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 240));
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 36));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 43));
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
+            var title = new Label { Text = "TiBackUp — резервное копирование", Dock = DockStyle.Fill,
+                Font = new Font("Segoe UI Semibold", 17), ForeColor = Color.FromArgb(24, 55, 75) };
+            layout.Controls.Add(title, 0, 0);
+            layout.SetColumnSpan(title, 2);
+            var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false };
+            foreach (Button item in new[] { Button("Новое", () => Edit(null)), Button("Изменить", () => Edit(Selected)),
+                Button("Запустить", Queue), Button("Удалить", Delete), Button("Импорт APBackUp", Import) })
+                actions.Controls.Add(item);
+            layout.Controls.Add(actions, 0, 1);
+            layout.SetColumnSpan(actions, 2);
+
+            layout.Controls.Add(jobs, 0, 2);
+            var tabs = new TabControl { Dock = DockStyle.Fill };
+            var recovery = new TabPage("Копии и восстановление") { Padding = new Padding(8) };
+            var recoveryPanel = new TableLayoutPanel { ColumnCount = 1, Dock = DockStyle.Fill };
+            recoveryPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
+            recoveryPanel.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            var recoveryActions = new FlowLayoutPanel { Dock = DockStyle.Fill };
+            recoveryActions.Controls.Add(Button("Обновить", () => RefreshCopies(true)));
+            recoveryActions.Controls.Add(Button("Восстановить копию", RestoreSelected));
+            recoveryActions.Controls.Add(Button("Открыть ZIP…", RestoreArchive));
+            recoveryPanel.Controls.Add(recoveryActions, 0, 0);
+            recoveryPanel.Controls.Add(copies, 0, 1);
+            recovery.Controls.Add(recoveryPanel);
+            var journal = new TabPage("Журнал") { Padding = new Padding(8) };
+            journal.Controls.Add(log);
+            tabs.TabPages.Add(recovery);
+            tabs.TabPages.Add(journal);
+            layout.Controls.Add(tabs, 1, 2);
+            layout.Controls.Add(status, 0, 3);
+            layout.SetColumnSpan(status, 2);
+            Controls.Add(layout);
+            jobs.SelectedIndexChanged += delegate
+            {
+                if (updating) return;
+                copies.Items.Clear();
+                RefreshCopies(false);
+            };
+            jobs.DoubleClick += delegate { if (Selected != null) Safe(() => Edit(Selected)); };
+            timer.Tick += delegate { RefreshStatus(); RefreshLog(); };
+            FormClosed += delegate { timer.Dispose(); };
+            Reload(Guid.Empty);
+            RefreshStatus();
+            RefreshLog();
+            timer.Start();
+        }
+
+        private Button Button(string label, Action action)
+        {
+            var button = new Button { Text = label, AutoSize = true, Height = 32, Padding = new Padding(5, 1, 5, 1) };
+            button.Click += delegate { Safe(action); };
+            return button;
+        }
+
+        private void Safe(Action action)
+        {
+            try { action(); }
+            catch (Exception error) { Error(error); }
+        }
+
+        private void Error(Exception error) { MessageBox.Show(this, error.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error); }
+
+        private void Reload(Guid selection)
+        {
+            updating = true;
+            try
+            {
+                jobs.Items.Clear();
+                var loaded = new List<Job>();
+                foreach (string path in Directory.GetFiles(Store.Jobs, "*.xml"))
+                    try { loaded.Add(Store.Load(path)); }
+                    catch (Exception error) { Error(new IOException(Path.GetFileName(path) + ": " + error.Message)); }
+                jobs.Items.AddRange(loaded.OrderBy(j => j.Name).Cast<object>().ToArray());
+                Job chosen = loaded.FirstOrDefault(j => j.Id == selection);
+                if (chosen != null) jobs.SelectedItem = chosen;
+                else if (jobs.Items.Count != 0) jobs.SelectedIndex = 0;
+            }
+            finally { updating = false; }
+            copies.Items.Clear();
+            RefreshCopies(false);
+        }
+
+        private void Edit(Job job)
+        {
+            using (var editor = new JobEditor(job ?? new Job()))
+                if (editor.ShowDialog(this) == DialogResult.OK) Reload(editor.Job.Id);
+        }
+
+        private void Queue()
+        {
+            Job job = Selected;
+            if (job == null) return;
+            using (var service = new ServiceController(Store.ServiceName))
+                if (service.Status != ServiceControllerStatus.Running)
+                    throw new InvalidOperationException("Запустите службу «TiBackUp» в оснастке служб Windows.");
+            string path = Store.Marker(Store.Queue, job.Id);
+            if (!File.Exists(path))
+            {
+                try { using (new FileStream(path, FileMode.CreateNew)) { } }
+                catch (IOException) { if (!File.Exists(path)) throw; }
+            }
+            status.Text = "Задание передано службе. Результат появится в журнале.";
+        }
+
+        private void Delete()
+        {
+            Job job = Selected;
+            if (job == null || MessageBox.Show(this,
+                "Удалить задание «" + job.Name + "»? Готовые копии можно будет открыть из папки назначения.",
+                Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            File.Delete(Store.JobFile(job.Id));
+            File.Delete(Store.Marker(Store.Queue, job.Id));
+            File.Delete(Store.Marker(Store.Runs, job.Id));
+            Reload(Guid.Empty);
+        }
+
+        private void Import()
+        {
+            using (var file = new OpenFileDialog { Filter = "Задания APBackUp (*.bpd;*.ini)|*.bpd;*.ini|Все файлы|*.*" })
+                if (file.ShowDialog(this) == DialogResult.OK)
+                {
+                    using (var form = new ImportForm(IniSection.Read(file.FileName))) form.ShowDialog(this);
+                    Reload(Guid.Empty);
+                }
+        }
+
+        private void RefreshStatus()
+        {
+            try
+            {
+                using (var service = new ServiceController(Store.ServiceName))
+                {
+                    if (service.Status == ServiceControllerStatus.Running)
+                    {
+                        if (!status.Text.StartsWith("Задание передано"))
+                            status.Text = "Служба Windows работает";
+                    }
+                    else status.Text = "Служба Windows остановлена или меняет состояние";
+                }
+            }
+            catch (InvalidOperationException) { status.Text = "Служба Windows недоступна"; }
+        }
+
+        private void RefreshLog()
+        {
+            try
+            {
+                using (var stream = new FileStream(Store.LogPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                {
+                    if (stream.Length == logLength) return;
+                    logLength = stream.Length;
+                    stream.Seek(Math.Max(0, logLength - 128 * 1024), SeekOrigin.Begin);
+                    using (var reader = new StreamReader(stream))
+                    {
+                        if (stream.Position != 0) reader.ReadLine();
+                        log.Text = reader.ReadToEnd();
+                    }
+                }
+                log.SelectionStart = log.TextLength;
+                log.ScrollToCaret();
+            }
+            catch (IOException) { }
+        }
+
+        private async void RefreshCopies(bool showErrors)
+        {
+            if (readingCopies || Selected == null) return;
+            readingCopies = true;
+            try
+            {
+                Job job = Selected;
+                while (job != null)
+                {
+                    try
+                    {
+                        BackupCopy[] result = await Task.Run(() => Backup.Copies(job).ToArray());
+                        if (IsDisposed || Selected == job)
+                        {
+                            if (!IsDisposed)
+                            {
+                                copies.Items.Clear();
+                                copies.Items.AddRange(result);
+                            }
+                            break;
+                        }
+                    }
+                    catch (Exception error)
+                    {
+                        if (IsDisposed) break;
+                        if (Selected == job) { if (showErrors) Error(error); break; }
+                    }
+                    job = Selected;
+                }
+            }
+            finally { readingCopies = false; }
+        }
+
+        private void RestoreSelected()
+        {
+            var snapshot = copies.SelectedItem as BackupCopy;
+            if (snapshot != null) Restore(snapshot.Path);
+        }
+
+        private void RestoreArchive()
+        {
+            using (var dialog = new OpenFileDialog { Filter = "ZIP (*.zip)|*.zip" })
+                if (dialog.ShowDialog(this) == DialogResult.OK) Restore(dialog.FileName);
+        }
+
+        private async void Restore(string path)
+        {
+            string destination;
+            using (var dialog = new FolderBrowserDialog { Description = "Куда восстановить файлы" })
+            {
+                if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                destination = dialog.SelectedPath;
+            }
+            Enabled = false;
+            try
+            {
+                string result = await Task.Run(() => Backup.Restore(path, destination));
+                if (!IsDisposed) MessageBox.Show(this, "Файлы восстановлены в папку:\r\n" + result, Text);
+            }
+            catch (Exception error) { if (!IsDisposed) Error(error); }
+            finally { if (!IsDisposed) Enabled = true; }
+        }
+    }
+
+    internal sealed class JobEditor : Form
+    {
+        internal readonly Job Job;
+        private readonly TextBox name = new TextBox();
+        private readonly ListBox sources = new ListBox { HorizontalScrollbar = true, IntegralHeight = false,
+            SelectionMode = SelectionMode.MultiExtended };
+        private readonly TextBox destination = new TextBox();
+        private readonly TextBox exclude = new TextBox();
+        private readonly TextBox archiveMask = new TextBox { MaxLength = 128 };
+        private readonly TextBox at = new TextBox { Width = 62 };
+        private readonly NumericUpDown keep = new NumericUpDown { Minimum = 0, Maximum = 9999, Width = 80 };
+        private readonly CheckBox enable = new CheckBox { Text = "Запускать по расписанию", AutoSize = true };
+        private readonly CheckBox zip = new CheckBox { Text = "ZIP / ZIP64", AutoSize = true };
+        private readonly CheckBox verify = new CheckBox { Text = "Проверять записанные файлы", AutoSize = true };
+        private readonly CheckBox recursive = new CheckBox { Text = "Включать подпапки", AutoSize = true };
+        private readonly CheckBox copyOpenFiles = new CheckBox { Text = "Архивировать открытые файлы", AutoSize = true };
+        private readonly CheckBox[] days = new CheckBox[7];
+
+        internal JobEditor(Job job)
+        {
+            Job = job;
+            Text = "Настройки задания";
+            Font = new Font("Segoe UI", 10);
+            StartPosition = FormStartPosition.CenterParent;
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false;
+            ClientSize = new Size(820, 600);
+            AutoScaleMode = AutoScaleMode.Font;
+            var form = new TableLayoutPanel { Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(12), ColumnCount = 2 };
+            form.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 175));
+            form.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            foreach (int size in new[] { 38, 132, 42, 38, 62, 40, 40, 40, 42, 44, 46 })
+                form.RowStyles.Add(new RowStyle(SizeType.Absolute, size));
+            Row(form, 0, "Название", name);
+            var sourceButtons = new FlowLayoutPanel { Dock = DockStyle.Fill };
+            var addFolder = new Button { Text = "Папка…", AutoSize = true };
+            var addFile = new Button { Text = "Файлы…", AutoSize = true };
+            var addPath = new Button { Text = "Путь или маска…", AutoSize = true };
+            var removePath = new Button { Text = "Удалить", AutoSize = true };
+            addFolder.Click += delegate
+            {
+                using (var dialog = new FolderBrowserDialog())
+                    if (dialog.ShowDialog(this) == DialogResult.OK) Append(new[] { dialog.SelectedPath });
+            };
+            addFile.Click += delegate
+            {
+                using (var dialog = new OpenFileDialog { Multiselect = true })
+                    if (dialog.ShowDialog(this) == DialogResult.OK) Append(dialog.FileNames);
+            };
+            addPath.Click += delegate { EnterSources(-1); };
+            removePath.Click += delegate
+            {
+                foreach (int index in sources.SelectedIndices.Cast<int>().OrderByDescending(i => i).ToArray())
+                    sources.Items.RemoveAt(index);
+            };
+            sources.DoubleClick += delegate { if (sources.SelectedIndices.Count == 1) EnterSources(sources.SelectedIndex); };
+            sourceButtons.Controls.AddRange(new Control[] { addFolder, addFile, addPath, removePath });
+            var sourcePanel = new TableLayoutPanel { Dock = DockStyle.Fill };
+            sourcePanel.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            sourcePanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 37));
+            sources.Dock = DockStyle.Fill;
+            sourcePanel.Controls.Add(sources, 0, 0);
+            sourcePanel.Controls.Add(sourceButtons, 0, 1);
+            Row(form, 1, "Источники", sourcePanel);
+            var targetPanel = new TableLayoutPanel { ColumnCount = 2, Dock = DockStyle.Fill };
+            targetPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            targetPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 100));
+            destination.Dock = DockStyle.Fill;
+            var browse = new Button { Text = "Выбрать…", AutoSize = true };
+            browse.Click += delegate
+            {
+                using (var dialog = new FolderBrowserDialog())
+                    if (dialog.ShowDialog(this) == DialogResult.OK) destination.Text = dialog.SelectedPath;
+            };
+            targetPanel.Controls.Add(destination, 0, 0);
+            targetPanel.Controls.Add(browse, 1, 0);
+            Row(form, 2, "Куда сохранять", targetPanel);
+            Row(form, 3, "Исключения через ;", exclude);
+            var maskPanel = new TableLayoutPanel { ColumnCount = 1 };
+            maskPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 29));
+            archiveMask.Dock = DockStyle.Fill;
+            maskPanel.Controls.Add(archiveMask, 0, 0);
+            maskPanel.Controls.Add(new Label { Text = "{name} — задание, {date} — ГГГГММДД, {time} — ЧЧММСС",
+                Dock = DockStyle.Fill }, 0, 1);
+            Row(form, 4, "Маска имени ZIP", maskPanel);
+            Row(form, 5, "Параметры", Flow(zip, verify));
+            Row(form, 6, "", Flow(recursive, copyOpenFiles));
+            Row(form, 7, "Хранить копий", Flow(keep, new Label { Text = "0 — хранить все", AutoSize = true, Margin = new Padding(8, 6, 0, 0) }));
+            Row(form, 8, "Расписание", Flow(enable, at, new Label { Text = "ЧЧ:ММ, время Windows", AutoSize = true, Margin = new Padding(4, 6, 0, 0) }));
+            string[] names = { "Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс" };
+            for (int i = 0; i < days.Length; i++) days[i] = new CheckBox { Text = names[i], AutoSize = true,
+                Checked = (job.Days & (1 << i)) != 0 };
+            Row(form, 9, "Дни запуска", Flow(days));
+            var save = new Button { Text = "Сохранить", AutoSize = true };
+            var cancel = new Button { Text = "Отмена", AutoSize = true, DialogResult = DialogResult.Cancel };
+            save.Click += delegate { SaveJob(); };
+            Row(form, 10, "", Flow(save, cancel));
+            CancelButton = cancel;
+            Controls.Add(form);
+            name.Text = job.Name;
+            Append(Store.SourceLines(job.Sources));
+            destination.Text = job.Destination;
+            exclude.Text = job.Exclude;
+            archiveMask.Text = String.IsNullOrWhiteSpace(job.ArchiveMask) ? ArchiveNames.DefaultMask : job.ArchiveMask;
+            keep.Value = job.Keep;
+            at.Text = job.At;
+            enable.Checked = job.Enabled;
+            zip.Checked = job.Zip;
+            maskPanel.Enabled = job.Zip;
+            zip.CheckedChanged += delegate { maskPanel.Enabled = zip.Checked; };
+            verify.Checked = job.Verify;
+            recursive.Checked = job.Recursive;
+            copyOpenFiles.Checked = job.CopyOpenFiles;
+        }
+
+        private void Append(IEnumerable<string> paths)
+        {
+            var known = new HashSet<string>(sources.Items.Cast<string>(), StringComparer.OrdinalIgnoreCase);
+            foreach (string path in paths)
+                if (known.Add(path)) sources.Items.Add(path);
+        }
+
+        private void EnterSources(int index)
+        {
+            using (var dialog = new Form { Text = "Пути и маски источников", ClientSize = new Size(560, 190),
+                StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog,
+                MaximizeBox = false, MinimizeBox = false, Font = Font })
+            {
+                var input = new RichTextBox { Dock = DockStyle.Fill, WordWrap = true, DetectUrls = false,
+                    Text = index < 0 ? "" : (string)sources.Items[index] };
+                var add = new Button { Text = "Применить", AutoSize = true, DialogResult = DialogResult.OK };
+                var cancel = new Button { Text = "Отмена", AutoSize = true, DialogResult = DialogResult.Cancel };
+                var actions = Flow(add, cancel);
+                actions.Dock = DockStyle.Bottom;
+                actions.Height = 36;
+                dialog.Controls.Add(input);
+                dialog.Controls.Add(actions);
+                dialog.Controls.Add(new Label { Text = @"Один путь на строку, например D:\Work\*.docx",
+                    Height = 28, Dock = DockStyle.Top });
+                dialog.CancelButton = cancel;
+                if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                string[] paths = Store.SourceLines(input.Text).ToArray();
+                if (paths.Length == 0) return;
+                if (index >= 0)
+                {
+                    var entries = sources.Items.Cast<string>().ToList();
+                    entries.RemoveAt(index);
+                    entries.InsertRange(index, paths);
+                    sources.Items.Clear();
+                    Append(entries);
+                }
+                else Append(paths);
+            }
+        }
+
+        private static FlowLayoutPanel Flow(params Control[] items)
+        {
+            var flow = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false };
+            flow.Controls.AddRange(items);
+            return flow;
+        }
+
+        private static void Row(TableLayoutPanel form, int row, string label, Control field)
+        {
+            field.Dock = DockStyle.Fill;
+            form.Controls.Add(new Label { Text = label, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft }, 0, row);
+            form.Controls.Add(field, 1, row);
+        }
+
+        private void SaveJob()
+        {
+            var edit = new Job { Id = Job.Id, Name = name.Text.Trim(),
+                Sources = String.Join(Environment.NewLine, sources.Items.Cast<string>()),
+                Destination = destination.Text.Trim(), Exclude = exclude.Text, At = at.Text.Trim(),
+                ArchiveMask = archiveMask.Text.Trim(),
+                Enabled = enable.Checked, Zip = zip.Checked, Verify = verify.Checked,
+                Recursive = recursive.Checked, CopyOpenFiles = copyOpenFiles.Checked, Keep = (int)keep.Value, Days = 0 };
+            for (int i = 0; i < days.Length; i++) if (days[i].Checked) edit.Days |= 1 << i;
+            if (edit.At == Job.At && edit.Days == Job.Days && edit.Enabled == Job.Enabled)
+                edit.ScheduleSince = Job.ScheduleSince;
+            try { Store.Save(edit); DialogResult = DialogResult.OK; Close(); }
+            catch (Exception error) { MessageBox.Show(this, error.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error); }
+        }
+    }
+}

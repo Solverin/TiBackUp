@@ -1,0 +1,558 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Threading;
+using System.Xml.Serialization;
+
+namespace TiBackUp
+{
+    public sealed class Job
+    {
+        public Guid Id = Guid.NewGuid();
+        public string Name = "";
+        public string Sources = "";
+        public string Destination = "";
+        public string Exclude = "";
+        public string ArchiveMask = ArchiveNames.DefaultMask;
+        public bool Recursive = true;
+        public bool Zip = true;
+        public bool Verify = true;
+        public bool CopyOpenFiles;
+        public int Keep = 7;
+        public bool Enabled;
+        public int Days = 127;
+        public string At = "02:00";
+        public DateTime ScheduleSince = DateTime.UtcNow;
+
+        public override string ToString() { return Name; }
+
+        internal void Validate()
+        {
+            if (Id == Guid.Empty || String.IsNullOrWhiteSpace(Name))
+                throw new ArgumentException("Укажите название задания.");
+            if (!Store.SourceLines(Sources).Any())
+                throw new ArgumentException("Укажите хотя бы один источник.");
+            foreach (string source in Store.SourceLines(Sources)) Source.Parse(source);
+            Store.Absolute(Destination);
+            if (Zip) ArchiveNames.FileName(this, DateTime.Now);
+            if (Keep < 0 || Keep > 9999 || Days < 1 || Days > 127)
+                throw new ArgumentException("Проверьте дни запуска и количество копий.");
+            TimeSpan time;
+            if (!TryTime(out time))
+                throw new ArgumentException("Время запуска вводится в формате ЧЧ:ММ.");
+        }
+
+        internal bool TryTime(out TimeSpan value)
+        {
+            return TimeSpan.TryParseExact(At, @"hh\:mm", CultureInfo.InvariantCulture, out value);
+        }
+
+        internal DateTime? Due(DateTime now, DateTime last)
+        {
+            TimeSpan at;
+            if (!Enabled || !TryTime(out at) || (Days & (1 << (((int)now.DayOfWeek + 6) % 7))) == 0)
+                return null;
+            DateTime slot = now.Date.Add(at);
+            if (now < slot || now >= slot.AddMinutes(1)) return null;
+            // Subtract elapsed seconds from the actual UTC clock, including at a DST transition.
+            DateTime utc = now.ToUniversalTime().Subtract(now - slot);
+            return utc >= ScheduleSince && utc > last && (last < ScheduleSince || last == DateTime.MinValue ||
+                last.ToLocalTime().Date != slot.Date) ? (DateTime?)utc : null;
+        }
+    }
+
+    internal static class Store
+    {
+        internal const string ServiceName = "TiBackUp";
+        internal static readonly string Root = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Data");
+        internal static readonly string Jobs = Path.Combine(Root, "Jobs");
+        internal static readonly string Runs = Path.Combine(Root, "Runs");
+        internal static readonly string Queue = Path.Combine(Root, "Queue");
+        internal static readonly string LogPath = Path.Combine(Root, "backup.log");
+        private static readonly XmlSerializer Serializer = new XmlSerializer(typeof(Job));
+        private static readonly object LogLock = new object();
+
+        internal static IEnumerable<string> Lines(string value)
+        {
+            return (value ?? "").Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
+                .Select(s => s.Trim()).Where(s => s.Length != 0);
+        }
+
+        internal static IEnumerable<string> SourceLines(string value)
+        {
+            // Older editors could save adjacent DOS paths with their separator missing.
+            return Lines(value).SelectMany(line => System.Text.RegularExpressions.Regex.Split(
+                line, @"(?<=.)(?=[A-Za-z]:\\)")).Select(path => path.Trim());
+        }
+
+        internal static string Absolute(string path)
+        {
+            if (String.IsNullOrWhiteSpace(path) ||
+                !(path.StartsWith(@"\\", StringComparison.Ordinal) ||
+                (path.Length >= 3 && Char.IsLetter(path[0]) && path[1] == ':' && path[2] == '\\')) ||
+                path.StartsWith(@"\\?\", StringComparison.Ordinal) ||
+                path.StartsWith(@"\\.\", StringComparison.Ordinal) || path.IndexOf(':', 2) >= 0)
+                throw new ArgumentException("Требуется полный путь к файлу или папке: " + path);
+            string full = Path.GetFullPath(path);
+            string root = Path.GetPathRoot(full);
+            return full.Length > root.Length ? full.TrimEnd('\\') : full;
+        }
+
+        internal static bool Within(string folder, string path)
+        {
+            string prefix = folder.TrimEnd('\\') + "\\";
+            return (path.TrimEnd('\\') + "\\").StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+        }
+
+        internal static string JobFile(Guid id) { return Path.Combine(Jobs, id.ToString("N") + ".xml"); }
+        internal static string Marker(string directory, Guid id) { return Path.Combine(directory, id.ToString("N")); }
+
+        internal static Job Load(string path)
+        {
+            using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
+            using (var reader = System.Xml.XmlReader.Create(stream, new System.Xml.XmlReaderSettings
+                { DtdProcessing = System.Xml.DtdProcessing.Prohibit, XmlResolver = null }))
+                return (Job)Serializer.Deserialize(reader);
+        }
+
+        internal static void Save(Job job)
+        {
+            job.Sources = String.Join(Environment.NewLine, SourceLines(job.Sources));
+            job.Validate();
+            Write(JobFile(job.Id), stream =>
+            {
+                using (var writer = System.Xml.XmlWriter.Create(stream, new System.Xml.XmlWriterSettings
+                    { Indent = true, NewLineHandling = System.Xml.NewLineHandling.Entitize }))
+                    Serializer.Serialize(writer, job);
+            });
+        }
+
+        internal static void Write(string path, Action<Stream> write)
+        {
+            string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                using (var stream = new FileStream(temporary, FileMode.CreateNew))
+                {
+                    write(stream);
+                    stream.Flush(true);
+                }
+                if (File.Exists(path)) File.Replace(temporary, path, null);
+                else File.Move(temporary, path);
+            }
+            finally { File.Delete(temporary); }
+        }
+
+        internal static string ReadMarker(string path)
+        {
+            try
+            {
+                using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
+                using (var reader = new StreamReader(stream)) return reader.ReadToEnd();
+            }
+            catch (FileNotFoundException) { return ""; }
+        }
+
+        internal static void Log(string message)
+        {
+            try
+            {
+                lock (LogLock)
+                using (var stream = new FileStream(LogPath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite))
+                using (var writer = new StreamWriter(stream))
+                    writer.WriteLine("{0:yyyy-MM-dd HH:mm:ss zzz}  {1}", DateTimeOffset.Now,
+                        message.Replace('\r', ' ').Replace('\n', ' '));
+            }
+            catch (IOException error) { System.Diagnostics.Trace.WriteLine(error); }
+            catch (UnauthorizedAccessException error) { System.Diagnostics.Trace.WriteLine(error); }
+        }
+    }
+
+    internal sealed class Source
+    {
+        internal string Base, Mask;
+        internal static Source Parse(string value)
+        {
+            int split = value.LastIndexOf('\\');
+            if (split >= 0 && value.Substring(split + 1).IndexOfAny(new[] { '*', '?' }) >= 0)
+                return new Source { Base = Store.Absolute(value.Substring(0, split + 1)), Mask = value.Substring(split + 1) };
+            return new Source { Base = Store.Absolute(value) };
+        }
+    }
+
+    internal static class Backup
+    {
+        private static readonly System.Text.RegularExpressions.Regex SnapshotName =
+            new System.Text.RegularExpressions.Regex(@"^\d{8}T\d{13}Z_[a-f0-9]{32}(\.zip)?$",
+                System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+        internal static void PlainPath(string path)
+        {
+            for (string current = path; !String.IsNullOrEmpty(current); current = Path.GetDirectoryName(current))
+            {
+                try { NoLink(current, Attributes(current)); }
+                catch (FileNotFoundException) { }
+                catch (DirectoryNotFoundException) { }
+            }
+        }
+
+        private static FileAttributes Attributes(string path)
+        {
+            if (path.StartsWith(@"\\", StringComparison.Ordinal) &&
+                String.Equals(path.TrimEnd('\\'), Path.GetPathRoot(path).TrimEnd('\\'),
+                    StringComparison.OrdinalIgnoreCase))
+                return NativePath.ShareAttributes(path);
+            return File.GetAttributes(path);
+        }
+
+        private static void NoLink(string path, FileAttributes attributes)
+        {
+            if ((attributes & FileAttributes.ReparsePoint) != 0)
+                throw new IOException("Путь содержит точку повторной обработки: " + path);
+        }
+
+        internal static string JobFolder(Job job)
+        {
+            return Path.Combine(Store.Absolute(job.Destination), "TiBackUp-" + job.Id.ToString("N"));
+        }
+
+        internal static IEnumerable<BackupCopy> Copies(Job job)
+        {
+            string destination = Store.Absolute(job.Destination);
+            PlainPath(destination);
+            return ArchiveCatalog.Read(job, destination).Concat(LegacyCopies(JobFolder(job)))
+                .Concat(LegacyCopies(Path.Combine(destination, "TihiyBackup-" + job.Id.ToString("N"))))
+                .OrderByDescending(copy => copy.Created).ThenBy(copy => copy.Path, StringComparer.OrdinalIgnoreCase);
+        }
+
+        private static IEnumerable<BackupCopy> LegacyCopies(string folder)
+        {
+            PlainPath(folder);
+            if (!Directory.Exists(folder)) yield break;
+            foreach (string path in Directory.EnumerateFileSystemEntries(folder))
+            {
+                string leaf = Path.GetFileName(path);
+                DateTime created;
+                if (SnapshotName.IsMatch(leaf) && DateTime.TryParseExact(leaf.Substring(0, 23),
+                    "yyyyMMdd'T'HHmmssfffffff'Z'", CultureInfo.InvariantCulture,
+                    DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out created) &&
+                    (File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0)
+                    yield return new BackupCopy(path, created);
+            }
+        }
+
+        internal static string Run(Job job, CancellationToken token)
+        {
+            job.Validate();
+            string folder = job.Zip ? Store.Absolute(job.Destination) : JobFolder(job);
+            string resolvedFolder = NativePath.ResolveExistingAncestor(folder);
+            var sources = Store.SourceLines(job.Sources).Select(Source.Parse).ToList();
+            foreach (Source source in sources)
+            {
+                PlainPath(source.Base);
+                string resolvedSource = NativePath.ResolveExistingAncestor(source.Base);
+                if (Store.Within(source.Base, folder) || Store.Within(resolvedSource, resolvedFolder) ||
+                    (!job.Zip && (Store.Within(folder, source.Base) || Store.Within(resolvedFolder, resolvedSource))))
+                    throw new IOException("Папка копий пересекается с источником: " + source.Base);
+            }
+            PlainPath(folder);
+            Directory.CreateDirectory(folder);
+            if (!job.Zip)
+                foreach (string leftover in Directory.EnumerateFileSystemEntries(folder, ".partial-*"))
+                {
+                    if (SnapshotName.IsMatch(Path.GetFileName(leftover).Substring(".partial-".Length)))
+                        RemoveTree(leftover);
+                }
+            DateTime created = DateTime.UtcNow;
+            string id = Guid.NewGuid().ToString("N");
+            string name = created.ToString("yyyyMMdd'T'HHmmssfffffff'Z'", CultureInfo.InvariantCulture) + "_" + id;
+            string final = job.Zip ? null : Path.Combine(folder, name);
+            string pending = Path.Combine(folder, job.Zip ? ".tb-" + id.Substring(0, 16) + ".tmp" : ".partial-" + name);
+            bool ownsPending = false;
+            string[] exclusions = Store.Lines(job.Exclude.Replace(';', '\n')).ToArray();
+            var hashes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                if (job.Zip)
+                {
+                    using (var file = new FileStream(pending, FileMode.CreateNew))
+                    {
+                        ownsPending = true;
+                        using (var archive = new ZipArchive(file, ZipArchiveMode.Create, true))
+                        using (var shadows = job.CopyOpenFiles ? new ShadowCopies() : null)
+                            Fill(job, sources, exclusions, token, pending, archive, hashes, shadows);
+                        file.Flush(true);
+                    }
+                    if (job.Verify) VerifyZip(pending, hashes, token);
+                    token.ThrowIfCancellationRequested();
+                    final = ArchiveCatalog.Publish(job, folder, pending, created);
+                }
+                else
+                {
+                    Directory.CreateDirectory(pending);
+                    ownsPending = true;
+                    using (var shadows = job.CopyOpenFiles ? new ShadowCopies() : null)
+                        Fill(job, sources, exclusions, token, pending, null, hashes, shadows);
+                    token.ThrowIfCancellationRequested();
+                    Directory.Move(pending, final);
+                }
+            }
+            finally
+            {
+                if (ownsPending && (File.Exists(pending) || Directory.Exists(pending))) RemoveTree(pending);
+            }
+            if (job.Keep > 0)
+            {
+                try
+                {
+                    // Always keep the copy just created, even if the system clock moved backwards.
+                    foreach (BackupCopy old in Copies(job).Where(x =>
+                        !String.Equals(x.Path, final, StringComparison.OrdinalIgnoreCase)).Skip(job.Keep - 1).ToArray())
+                    {
+                        if (old.Record == null) RemoveTree(old.Path);
+                        else ArchiveCatalog.Delete(old);
+                    }
+                }
+                catch (Exception error) { Store.Log(job.Name + " — очистка старых копий: " + error.Message); }
+            }
+            return final;
+        }
+
+        private static void Fill(Job job, IList<Source> sources, string[] exclusions, CancellationToken token,
+            string pending, ZipArchive archive, Dictionary<string, string> hashes, ShadowCopies shadows)
+        {
+            for (int i = 0; i < sources.Count; i++)
+            {
+                Source source = sources[i];
+                token.ThrowIfCancellationRequested();
+                string shadow = shadows == null ? null : shadows.Map(source.Base);
+                FileAttributes attr = shadow == null ? Attributes(source.Base) : ShadowFile.Attributes(shadow);
+                string leaf = Path.GetFileName(source.Base.TrimEnd('\\'));
+                string label = (i + 1).ToString("D2", CultureInfo.InvariantCulture) + "-" +
+                    (String.IsNullOrEmpty(leaf) || leaf.EndsWith(":") ? "disk" : leaf);
+                bool directory = (attr & FileAttributes.Directory) != 0;
+                int matched = Add(source.Base, shadow, directory ? label : label + "/" + leaf, attr, source.Mask, job,
+                    exclusions, token, pending, archive, hashes, true);
+                if (source.Mask != null && matched == 0)
+                    throw new IOException("Не найдено файлов по маске: " + source.Base + source.Mask);
+            }
+        }
+
+        private static int Add(string path, string shadow, string relative, FileAttributes attr, string mask, Job job,
+            string[] exclusions, CancellationToken token, string pending, ZipArchive archive,
+            Dictionary<string, string> hashes, bool root)
+        {
+            token.ThrowIfCancellationRequested();
+            string leaf = Path.GetFileName(path.TrimEnd('\\'));
+            if (exclusions.Any(m => Match(m, leaf) || Match(m, path))) return 0;
+            NoLink(path, attr);
+            if ((attr & FileAttributes.Directory) != 0)
+            {
+                if (!root && !job.Recursive) return 0;
+                if (archive != null) archive.CreateEntry(relative + "/");
+                else Directory.CreateDirectory(Path.Combine(pending, relative.Replace('/', '\\')));
+                int matched = 0;
+                var children = shadow == null ? Directory.EnumerateFileSystemEntries(path).Select(Path.GetFileName)
+                    : ShadowFile.Names(shadow);
+                foreach (string name in children)
+                {
+                    string child = Path.Combine(path, name);
+                    string shadowChild = shadow == null ? null : shadow.TrimEnd('\\') + "\\" + name;
+                    FileAttributes childAttributes = shadowChild == null ? File.GetAttributes(child) :
+                        ShadowFile.Attributes(shadowChild);
+                    matched += Add(child, shadowChild, relative + "/" + name, childAttributes,
+                        mask, job, exclusions, token, pending, archive, hashes, false);
+                }
+                return matched;
+            }
+            if (mask != null && !Match(mask, leaf)) return 0;
+            DateTime modified = shadow == null ? File.GetLastWriteTimeUtc(path) : ShadowFile.Modified(shadow);
+            string target = Path.Combine(pending, relative.Replace('/', '\\'));
+            if (archive != null)
+            {
+                var entry = archive.CreateEntry(relative, CompressionLevel.Optimal);
+                DateTime local = modified.ToLocalTime();
+                if (local.Year >= 1980 && local.Year <= 2107) entry.LastWriteTime = new DateTimeOffset(local);
+                using (Stream output = entry.Open())
+                    hashes.Add(relative, CopyFile(path, shadow, output, job, token));
+            }
+            else
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(target));
+                string expected;
+                using (var output = new FileStream(target, FileMode.CreateNew))
+                {
+                    expected = CopyFile(path, shadow, output, job, token);
+                    output.Flush(true);
+                }
+                if (job.Verify)
+                    using (var input = File.OpenRead(target))
+                        if (Hash(input, token) != expected) throw new IOException("Ошибка проверки: " + target);
+                File.SetLastWriteTimeUtc(target, modified);
+            }
+            if (shadow == null && File.GetLastWriteTimeUtc(path) != modified)
+                throw new IOException("Исходный файл изменился при копировании: " + path);
+            return 1;
+        }
+
+        private static bool Match(string mask, string name)
+        {
+            if (mask == "*.*") return true;
+            string pattern = "^" + System.Text.RegularExpressions.Regex.Escape(mask)
+                .Replace(@"\*", ".*").Replace(@"\?", ".") + "$";
+            return System.Text.RegularExpressions.Regex.IsMatch(name, pattern,
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase |
+                System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+        }
+
+        private static string CopyFile(string path, string shadow, Stream output, Job job, CancellationToken token)
+        {
+            if (shadow != null)
+                using (Stream input = ShadowFile.Open(shadow))
+                    return Transfer(input, output, job.Verify, token);
+            try
+            {
+                FileShare sharing = job.CopyOpenFiles ? FileShare.ReadWrite | FileShare.Delete : FileShare.Read;
+                using (var input = new FileStream(path, FileMode.Open, FileAccess.Read, sharing))
+                {
+                    long size = input.Length;
+                    string hash = Transfer(input, output, job.Verify, token);
+                    if (input.Position != size || input.Length != size)
+                        throw new IOException("Исходный файл изменил размер: " + path);
+                    return hash;
+                }
+            }
+            catch (IOException error)
+            {
+                int code = error.HResult & 0xFFFF;
+                if (job.CopyOpenFiles && (code == 32 || code == 33))
+                    throw new IOException("Сетевой файл заблокирован для чтения: " + path, error);
+                throw;
+            }
+        }
+
+        private static string Hash(Stream input, CancellationToken token) { return Transfer(input, Stream.Null, true, token); }
+
+        private static string Transfer(Stream input, Stream output, bool hash, CancellationToken token)
+        {
+            var buffer = new byte[128 * 1024];
+            using (SHA256 sha = hash ? SHA256.Create() : null)
+            {
+                int read;
+                while ((read = input.Read(buffer, 0, buffer.Length)) != 0)
+                {
+                    token.ThrowIfCancellationRequested();
+                    output.Write(buffer, 0, read);
+                    if (sha != null) sha.TransformBlock(buffer, 0, read, buffer, 0);
+                }
+                if (sha == null) return "";
+                sha.TransformFinalBlock(buffer, 0, 0);
+                return Convert.ToBase64String(sha.Hash);
+            }
+        }
+
+        private static void VerifyZip(string path, Dictionary<string, string> hashes, CancellationToken token)
+        {
+            using (var zip = ZipFile.OpenRead(path))
+            {
+                foreach (ZipArchiveEntry entry in zip.Entries.Where(e => !e.FullName.EndsWith("/")))
+                    using (Stream input = entry.Open())
+                    {
+                        string expected;
+                        if (!hashes.TryGetValue(entry.FullName, out expected) || Hash(input, token) != expected)
+                            throw new IOException("Ошибка проверки ZIP: " + entry.FullName);
+                        hashes.Remove(entry.FullName);
+                    }
+            }
+            if (hashes.Count != 0) throw new IOException("В архиве отсутствуют файлы.");
+        }
+
+        internal static string Restore(string snapshot, string destination)
+        {
+            PlainPath(destination);
+            PlainPath(snapshot);
+            bool isFolder = Directory.Exists(snapshot);
+            if (isFolder && Store.Within(NativePath.ResolveExistingAncestor(snapshot),
+                NativePath.ResolveExistingAncestor(destination)))
+                throw new IOException("Выберите папку восстановления за пределами выбранной копии.");
+            string output = Path.Combine(destination, "Restore-" + Guid.NewGuid().ToString("N"));
+            string pending = output + ".partial";
+            Directory.CreateDirectory(pending);
+            try
+            {
+                if (isFolder) RestoreFolder(snapshot, pending);
+                else
+                {
+                    using (var zip = ZipFile.OpenRead(snapshot))
+                    {
+                        foreach (ZipArchiveEntry entry in zip.Entries)
+                        {
+                            string name = entry.FullName.Replace('\\', '/');
+                            string[] parts = name.TrimEnd('/').Split('/');
+                            if (parts.Any(p => !SafePart(p)))
+                                throw new InvalidDataException("Небезопасный путь в архиве: " + name);
+                            string target = parts.Aggregate(pending, Path.Combine);
+                            if (name.EndsWith("/")) Directory.CreateDirectory(target);
+                            else
+                            {
+                                Directory.CreateDirectory(Path.GetDirectoryName(target));
+                                entry.ExtractToFile(target, false);
+                            }
+                        }
+                    }
+                }
+                Directory.Move(pending, output);
+                return output;
+            }
+            finally { if (Directory.Exists(pending)) RemoveTree(pending); }
+        }
+
+        internal static bool SafePart(string value)
+        {
+            if (String.IsNullOrEmpty(value) || value.EndsWith(".") || value.EndsWith(" ") ||
+                value.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+                return false;
+            string baseName = value.Split('.')[0].TrimEnd().ToUpperInvariant();
+            if (new[] { "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$" }.Contains(baseName)) return false;
+            return !(baseName.Length == 4 && (baseName.StartsWith("COM") || baseName.StartsWith("LPT")) &&
+                "0123456789¹²³".Contains(baseName[3]));
+        }
+
+        private static void RestoreFolder(string source, string output)
+        {
+            foreach (string entry in Directory.EnumerateFileSystemEntries(source))
+            {
+                FileAttributes attr = File.GetAttributes(entry);
+                NoLink(entry, attr);
+                string target = Path.Combine(output, Path.GetFileName(entry));
+                if ((attr & FileAttributes.Directory) != 0)
+                {
+                    Directory.CreateDirectory(target);
+                    RestoreFolder(entry, target);
+                }
+                else
+                {
+                    using (var input = File.OpenRead(entry))
+                    using (var copy = new FileStream(target, FileMode.CreateNew)) input.CopyTo(copy);
+                    File.SetLastWriteTimeUtc(target, File.GetLastWriteTimeUtc(entry));
+                }
+            }
+        }
+
+        private static void RemoveTree(string path)
+        {
+            FileAttributes attr = File.GetAttributes(path);
+            if ((attr & FileAttributes.Directory) != 0)
+            {
+                if ((attr & FileAttributes.ReparsePoint) == 0)
+                    foreach (string child in Directory.EnumerateFileSystemEntries(path)) RemoveTree(child);
+                Directory.Delete(path, false);
+            }
+            else File.Delete(path);
+        }
+    }
+}
