@@ -27,6 +27,17 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           .\Build.ps1
+      - name: Test schedule recurrence
+        run: ./tests/Schedule.Tests.ps1
+      - name: Compile installer
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path -LiteralPath $iscc)) {
+            choco install innosetup --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Inno Setup installation failed' }
+          }
+          .\BuildSetup.ps1 -InnoCompiler $iscc -SkipCompile
       - name: Validate binaries and package
         id: package
         run: |
@@ -43,11 +54,12 @@ jobs:
           if ($version.Revision -gt 0) { $label = $version.ToString() }
           if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$label") { throw "Tag does not match assembly version: $env:GITHUB_REF_NAME" }
           "version=$label" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          $setup = Get-Item -LiteralPath 'dist\TiBackUpSetup.exe'
+          if ($setup.Length -eq 0) { throw 'Empty installer' }
+          if ($setup.VersionInfo.FileVersion -ne $version.ToString()) { throw "Installer version mismatch: $($setup.VersionInfo.FileVersion)" }
           $zip = "TiBackUp-Windows-$label.zip"
-          Compress-Archive -LiteralPath @('dist\TiBackUp.exe', 'dist\TiBackUpService.exe') -DestinationPath $zip -Force
+          Compress-Archive -LiteralPath @('dist\TiBackUp.exe', 'dist\TiBackUpService.exe', 'dist\TiBackUpSetup.exe') -DestinationPath $zip -Force
           "PACKAGE=$zip" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-      - name: Test schedule recurrence
-        run: ./.github/tests/Test-Schedule.ps1
       - name: Upload build
         uses: actions/upload-artifact@v6
         with:
@@ -82,10 +94,12 @@ jobs:
           set -euo pipefail
           tag="v$VERSION"
           asset="release-files/TiBackUp-Windows-$VERSION.zip"
+          setup="release-files/dist/TiBackUpSetup.exe"
           test -s "$asset"
+          test -s "$setup"
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Release $tag already exists; leaving it unchanged."
             exit 0
           fi
           sha256sum "$asset" | sed 's|release-files/||' > "$asset.sha256"
-          gh release create "$tag" "$asset" "$asset.sha256" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "TiBackUp $VERSION" --generate-notes
+          gh release create "$tag" "$asset" "$asset.sha256" "$setup" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "TiBackUp $VERSION" --generate-notes
