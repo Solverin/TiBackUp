@@ -122,6 +122,7 @@ namespace TiBackUp
 
         protected override void OnStart(string[] args)
         {
+            RecoverInterruptedStates();
             stop = new CancellationTokenSource();
             requests = new BlockingCollection<RunRequest>();
             manualPending = new ConcurrentDictionary<Guid, byte>();
@@ -201,10 +202,31 @@ namespace TiBackUp
             finally { Store.Log("Служба остановлена."); }
         }
 
+        private void RecoverInterruptedStates()
+        {
+            foreach (string path in Directory.GetFiles(Store.Runs, "*.status"))
+            {
+                try
+                {
+                    if (Store.ReadJobState(path) == JobRunState.Running)
+                        Store.WriteJobState(path, JobRunState.Error);
+                }
+                catch (IOException error) { Store.Log("Состояние задания: " + error.Message); }
+                catch (UnauthorizedAccessException error) { Store.Log("Состояние задания: " + error.Message); }
+            }
+        }
+
+        private void SetState(Guid id, JobRunState state)
+        {
+            try { Store.WriteJobState(Store.JobStateFile(id), state); }
+            catch (IOException error) { Store.Log("Состояние задания: " + error.Message); }
+            catch (UnauthorizedAccessException error) { Store.Log("Состояние задания: " + error.Message); }
+        }
+
         private void Process(RunRequest request, CancellationToken token)
         {
             Guid id = request.Job.Id;
-            bool finish = true;
+            bool finish = true, started = false;
             try
             {
                 Job job = Store.Load(Store.JobFile(id));
@@ -212,16 +234,32 @@ namespace TiBackUp
                 string trigger = request.Slot.HasValue ? " — запуск по расписанию на " +
                     request.Slot.Value.ToLocalTime().ToString("dd.MM.yyyy HH:mm", CultureInfo.InvariantCulture) + "."
                     : " — ручной запуск.";
+                started = true;
+                SetState(id, JobRunState.Running);
                 Store.Log(job.Name + trigger);
                 string path = Backup.Run(job, token);
                 Store.Log(job.Name + " — готово: " + path);
+                SetState(id, JobRunState.Success);
             }
             catch (FileNotFoundException error)
             {
-                if (File.Exists(Store.JobFile(id))) Store.Log(request.Job.Name + " — ошибка: " + error.Message);
+                if (started || File.Exists(Store.JobFile(id)))
+                {
+                    SetState(id, JobRunState.Error);
+                    Store.Log(request.Job.Name + " — ошибка: " + error.Message);
+                }
             }
-            catch (OperationCanceledException) { finish = false; throw; }
-            catch (Exception error) { Store.Log(request.Job.Name + " — ошибка: " + error.Message); }
+            catch (OperationCanceledException)
+            {
+                finish = false;
+                if (started) SetState(id, JobRunState.Error);
+                throw;
+            }
+            catch (Exception error)
+            {
+                SetState(id, JobRunState.Error);
+                Store.Log(request.Job.Name + " — ошибка: " + error.Message);
+            }
             finally
             {
                 if (request.Manual)

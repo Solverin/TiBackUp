@@ -50,3 +50,27 @@ if ($null -ne $due.Invoke($job, [object[]]@($now, $slot))) { throw 'Duplicate sc
 $job.Enabled = $false
 if ($null -ne $due.Invoke($job, [object[]]@($now, [datetime]::MinValue))) { throw 'Disabled schedule launched' }
 Write-Host 'Schedule tests passed.'
+
+# Verify default VSS setting and preservation of an explicitly disabled option.
+$newJob = [Activator]::CreateInstance($type)
+if (-not $newJob.CopyOpenFiles) { throw 'New jobs must enable copying open files' }
+$serializer = New-Object System.Xml.Serialization.XmlSerializer -ArgumentList $type
+$reader = New-Object System.IO.StringReader -ArgumentList '<Job><CopyOpenFiles>false</CopyOpenFiles></Job>'
+try { $savedJob = $serializer.Deserialize($reader) } finally { $reader.Dispose() }
+if ($savedJob.CopyOpenFiles) { throw 'Existing explicit VSS preference was lost' }
+# Test status persistence, independently of the scheduler's run marker.
+$storeType = $assembly.GetType('TiBackUp.Store', $true)
+$stateType = $assembly.GetType('TiBackUp.JobRunState', $true)
+$flags = [Reflection.BindingFlags]'Static,NonPublic'
+$readState = $storeType.GetMethod('ReadJobState', $flags)
+$writeState = $storeType.GetMethod('WriteJobState', $flags)
+$statePath = Join-Path ([IO.Path]::GetTempPath()) ([Guid]::NewGuid().ToString('N') + '.status')
+try {
+    if ($readState.Invoke($null, [object[]]@($statePath)).ToString() -ne 'None') { throw 'Missing status must be None' }
+    foreach ($name in @('Running','Success','Error')) {
+        $state = [Enum]::Parse($stateType, $name)
+        $writeState.Invoke($null, [object[]]@($statePath, $state))
+        if ($readState.Invoke($null, [object[]]@($statePath)).ToString() -ne $name) { throw "Status roundtrip failed: $name" }
+    }
+} finally { Remove-Item -LiteralPath $statePath -Force -ErrorAction SilentlyContinue }
+Write-Host 'Job default and status tests passed.'

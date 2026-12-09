@@ -11,6 +11,7 @@ using System.Xml.Serialization;
 namespace TiBackUp
 {
     public enum RepeatUnit { Legacy, Days, Weeks, Months }
+    internal enum JobRunState { None, Running, Success, Error }
 
     public sealed class Job
     {
@@ -23,7 +24,7 @@ namespace TiBackUp
         public bool Recursive = true;
         public bool Zip = true;
         public bool Verify = true;
-        public bool CopyOpenFiles;
+        public bool CopyOpenFiles = true;
         public int Keep = 7;
         public bool Enabled;
         // Retained for reading jobs saved by older versions.
@@ -137,6 +138,28 @@ namespace TiBackUp
 
         internal static string JobFile(Guid id) { return Path.Combine(Jobs, id.ToString("N") + ".xml"); }
         internal static string Marker(string directory, Guid id) { return Path.Combine(directory, id.ToString("N")); }
+
+        internal static string JobStateFile(Guid id) { return Marker(Runs, id) + ".status"; }
+
+        internal static JobRunState ReadJobState(string path)
+        {
+            switch (ReadMarker(path))
+            {
+                case "Running": return JobRunState.Running;
+                case "Success": return JobRunState.Success;
+                case "Error": return JobRunState.Error;
+                default: return JobRunState.None;
+            }
+        }
+
+        internal static void WriteJobState(string path, JobRunState state)
+        {
+            Write(path, stream =>
+            {
+                byte[] bytes = System.Text.Encoding.UTF8.GetBytes(state.ToString());
+                stream.Write(bytes, 0, bytes.Length);
+            });
+        }
 
         internal static Job Load(string path)
         {

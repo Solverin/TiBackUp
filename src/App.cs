@@ -17,6 +17,13 @@ namespace TiBackUp
 #if SERVICE
             ServiceBase.Run(new BackupService());
 #else
+            if (!new System.Security.Principal.WindowsPrincipal(
+                System.Security.Principal.WindowsIdentity.GetCurrent()).IsInRole(
+                System.Security.Principal.WindowsBuiltInRole.Administrator))
+            {
+                MessageBox.Show("Для работы TiBackUp требуются права администратора.", "TiBackUp");
+                return;
+            }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             try { Application.Run(new Dashboard()); }
@@ -28,22 +35,21 @@ namespace TiBackUp
 #if !SERVICE
     internal sealed class Dashboard : Form
     {
-        private readonly ListBox jobs = new ListBox { Dock = DockStyle.Fill };
+        private readonly ListBox jobs = new ListBox { Dock = DockStyle.Fill, DrawMode = DrawMode.OwnerDrawFixed, IntegralHeight = false };
         private readonly ListBox copies = new ListBox { Dock = DockStyle.Fill, HorizontalScrollbar = true };
         private readonly TextBox log = new TextBox { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true,
             WordWrap = false, ScrollBars = ScrollBars.Both };
         private readonly Label status = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft };
-        private readonly Timer timer = new Timer { Interval = 3000 };
-        private readonly bool administrator = new System.Security.Principal.WindowsPrincipal(
-            System.Security.Principal.WindowsIdentity.GetCurrent()).IsInRole(
-            System.Security.Principal.WindowsBuiltInRole.Administrator);
+        private readonly Timer timer = new Timer { Interval = 1000 };
+        private readonly Dictionary<Guid, JobRunState> jobStates = new Dictionary<Guid, JobRunState>();
+        private bool serviceStopped;
         private bool updating, readingCopies;
         private long logLength = -1;
         private Job Selected { get { return jobs.SelectedItem as Job; } }
 
         internal Dashboard()
         {
-            Text = "TiBackUp 1.4.2";
+            Text = "TiBackUp 1.4.3";
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             Font = new Font("Segoe UI", 10);
             ClientSize = new Size(960, 610);
@@ -63,19 +69,14 @@ namespace TiBackUp
             var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false };
             foreach (Button item in new[] { Button("Новое", () => Edit(null)), Button("Изменить", () => Edit(Selected)),
                 Button("Запустить", Queue), Button("Удалить", Delete), Button("Импорт APBackUp", Import) })
-            {
-                item.Enabled = administrator;
                 actions.Controls.Add(item);
-            }
-            if (!administrator)
-            {
-                actions.Controls.Clear();
-                actions.Controls.Add(Button("Обновить задания", () => Reload(Selected == null ? Guid.Empty : Selected.Id)));
-                actions.Controls.Add(Button("Управление (админ.)", Elevate));
-            }
             layout.Controls.Add(actions, 0, 1);
             layout.SetColumnSpan(actions, 2);
 
+            jobs.Font = Font;
+            jobs.ItemHeight = Math.Max(24, Font.Height + 8);
+            jobs.AccessibleDescription = "Жёлтый кружок — выполняется; зелёная галочка — успешно; красный кружок — ошибка.";
+            jobs.DrawItem += DrawJob;
             layout.Controls.Add(jobs, 0, 2);
             var tabs = new TabControl { Dock = DockStyle.Fill };
             var recovery = new TabPage("Копии и восстановление") { Padding = new Padding(8) };
@@ -103,20 +104,81 @@ namespace TiBackUp
                 copies.Items.Clear();
                 RefreshCopies(false);
             };
-            jobs.DoubleClick += delegate { if (administrator && Selected != null) Safe(() => Edit(Selected)); };
-            timer.Tick += delegate { RefreshStatus(); RefreshLog(); };
+            jobs.DoubleClick += delegate { if (Selected != null) Safe(() => Edit(Selected)); };
+            timer.Tick += delegate { RefreshStatus(); RefreshJobStates(); RefreshLog(); };
             FormClosed += delegate { timer.Dispose(); };
-            try { Reload(Guid.Empty); }
-            catch (UnauthorizedAccessException) { log.Text = "Для просмотра заданий откройте управление с правами администратора."; }
+            Reload(Guid.Empty);
             RefreshStatus();
+            RefreshJobStates();
             RefreshLog();
             timer.Start();
         }
 
-        private void Elevate()
+        private void DrawJob(object sender, DrawItemEventArgs e)
         {
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Application.ExecutablePath)
-                { UseShellExecute = true, Verb = "runas", WorkingDirectory = AppDomain.CurrentDomain.BaseDirectory });
+            e.DrawBackground();
+            if (e.Index < 0 || e.Index >= jobs.Items.Count) return;
+            Job job = (Job)jobs.Items[e.Index];
+            JobRunState state;
+            jobStates.TryGetValue(job.Id, out state);
+            int size = Math.Max(12, Math.Min(18, e.Bounds.Height - 8));
+            int x = e.Bounds.Left + 5, y = e.Bounds.Top + (e.Bounds.Height - size) / 2;
+            if (state != JobRunState.None)
+            {
+                var oldMode = e.Graphics.SmoothingMode;
+                e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                if (state == JobRunState.Success)
+                {
+                    using (var pen = new Pen(Color.FromArgb(22, 163, 74), 3f))
+                    {
+                        pen.StartCap = pen.EndCap = System.Drawing.Drawing2D.LineCap.Round;
+                        e.Graphics.DrawLines(pen, new[] {
+                            new PointF(x + size * .12f, y + size * .53f),
+                            new PointF(x + size * .38f, y + size * .80f),
+                            new PointF(x + size * .88f, y + size * .19f) });
+                    }
+                }
+                else
+                {
+                    using (var brush = new SolidBrush(state == JobRunState.Running ?
+                        Color.FromArgb(250, 204, 21) : Color.FromArgb(220, 38, 38)))
+                        e.Graphics.FillEllipse(brush, x + 1, y + 1, size - 2, size - 2);
+                    using (var pen = new Pen(state == JobRunState.Running ?
+                        Color.FromArgb(161, 98, 7) : Color.FromArgb(153, 27, 27)))
+                        e.Graphics.DrawEllipse(pen, x + 1, y + 1, size - 2, size - 2);
+                }
+                e.Graphics.SmoothingMode = oldMode;
+            }
+            int left = x + size + 8;
+            var bounds = new Rectangle(left, e.Bounds.Top, Math.Max(0, e.Bounds.Right - left - 3), e.Bounds.Height);
+            TextRenderer.DrawText(e.Graphics, job.Name, e.Font, bounds, e.ForeColor,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+            e.DrawFocusRectangle();
+        }
+
+        private void RefreshJobStates()
+        {
+            bool changed = false, refreshCopies = false;
+            foreach (Job job in jobs.Items)
+            {
+                try
+                {
+                    JobRunState state = Store.ReadJobState(Store.JobStateFile(job.Id));
+                    if (serviceStopped && state == JobRunState.Running) state = JobRunState.Error;
+                    JobRunState previous;
+                    bool known = jobStates.TryGetValue(job.Id, out previous);
+                    if (!known || previous != state)
+                    {
+                        jobStates[job.Id] = state;
+                        changed = true;
+                        if (known && state == JobRunState.Success && Selected == job) refreshCopies = true;
+                    }
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+            if (changed) jobs.Invalidate();
+            if (refreshCopies) RefreshCopies(false);
         }
 
         private Button Button(string label, Action action)
@@ -140,6 +202,7 @@ namespace TiBackUp
             try
             {
                 jobs.Items.Clear();
+                jobStates.Clear();
                 var loaded = new List<Job>();
                 foreach (string path in Directory.GetFiles(Store.Jobs, "*.xml"))
                     try { loaded.Add(Store.Load(path)); }
@@ -150,6 +213,7 @@ namespace TiBackUp
                 else if (jobs.Items.Count != 0) jobs.SelectedIndex = 0;
             }
             finally { updating = false; }
+            RefreshJobStates();
             copies.Items.Clear();
             RefreshCopies(false);
         }
@@ -185,6 +249,7 @@ namespace TiBackUp
             File.Delete(Store.JobFile(job.Id));
             File.Delete(Store.Marker(Store.Queue, job.Id));
             File.Delete(Store.Marker(Store.Runs, job.Id));
+            File.Delete(Store.JobStateFile(job.Id));
             Reload(Guid.Empty);
         }
 
@@ -200,15 +265,15 @@ namespace TiBackUp
 
         private void RefreshStatus()
         {
+            serviceStopped = false;
             try
             {
                 using (var service = new ServiceController(Store.ServiceName))
                 {
-                    if (service.Status == ServiceControllerStatus.Running)
-                    {
-                        if (!status.Text.StartsWith("Задание передано"))
-                            status.Text = "Служба Windows работает";
-                    }
+                    var current = service.Status;
+                    serviceStopped = current == ServiceControllerStatus.Stopped;
+                    if (current == ServiceControllerStatus.Running)
+                        status.Text = "Служба Windows работает";
                     else status.Text = "Служба Windows остановлена или меняет состояние";
                 }
             }
