@@ -61,7 +61,17 @@ jobs:
           if ($setupVersion -ne $version) { throw "Installer version mismatch: $setupVersion (expected $version)" }
           Write-Host "TiBackUpSetup.exe : $setupVersion ($($setup.Length) bytes)"
           $zip = "TiBackUp-Windows-$label.zip"
-          Compress-Archive -LiteralPath @('dist\TiBackUp.exe', 'dist\TiBackUpService.exe', 'dist\TiBackUpSetup.exe') -DestinationPath $zip -Force
+          $inputs = @('Install.cmd', 'Install.ps1', 'Uninstall.cmd', 'Uninstall.ps1', 'Build.cmd', 'Build.ps1', 'BuildSetup.cmd', 'BuildSetup.ps1', 'Setup.iss', 'README.md', 'src', 'tests')
+          foreach ($item in $inputs) { if (-not (Test-Path -LiteralPath $item)) { throw "Missing source package input: $item" } }
+          Compress-Archive -LiteralPath $inputs -DestinationPath $zip -Force
+          $check = Join-Path $env:RUNNER_TEMP 'TiBackUp-source-check'
+          Expand-Archive -LiteralPath $zip -DestinationPath $check -Force
+          & (Join-Path $check 'Build.ps1')
+          & (Join-Path $check 'tests/Schedule.Tests.ps1')
+          foreach ($name in @('TiBackUp.exe','TiBackUpService.exe')) {
+            $packedVersion = [Reflection.AssemblyName]::GetAssemblyName((Join-Path (Join-Path $check 'dist') $name)).Version
+            if ($packedVersion -ne $version) { throw "Source ZIP version mismatch: $name" }
+          }
           "PACKAGE=$zip" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Upload build
         uses: actions/upload-artifact@v6
@@ -105,4 +115,5 @@ jobs:
             exit 0
           fi
           sha256sum "$asset" | sed 's|release-files/||' > "$asset.sha256"
-          gh release create "$tag" "$asset" "$asset.sha256" "$setup" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "TiBackUp $VERSION" --generate-notes
+          sha256sum "$setup" | sed 's|release-files/dist/||' > "$setup.sha256"
+          gh release create "$tag" "$asset" "$asset.sha256" "$setup" "$setup.sha256" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "TiBackUp $VERSION" --generate-notes

@@ -43,7 +43,7 @@ namespace TiBackUp
 
         internal Dashboard()
         {
-            Text = "TiBackUp 1.4.1";
+            Text = "TiBackUp 1.4.2";
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             Font = new Font("Segoe UI", 10);
             ClientSize = new Size(960, 610);
