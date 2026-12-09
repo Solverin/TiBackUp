@@ -56,7 +56,10 @@ jobs:
           "version=$label" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
           $setup = Get-Item -LiteralPath 'dist\TiBackUpSetup.exe'
           if ($setup.Length -eq 0) { throw 'Empty installer' }
-          if ($setup.VersionInfo.FileVersion -ne $version.ToString()) { throw "Installer version mismatch: $($setup.VersionInfo.FileVersion)" }
+          $vi = $setup.VersionInfo
+          $setupVersion = [version]::new($vi.FileMajorPart, $vi.FileMinorPart, $vi.FileBuildPart, $vi.FilePrivatePart)
+          if ($setupVersion -ne $version) { throw "Installer version mismatch: $setupVersion (expected $version)" }
+          Write-Host "TiBackUpSetup.exe : $setupVersion ($($setup.Length) bytes)"
           $zip = "TiBackUp-Windows-$label.zip"
           Compress-Archive -LiteralPath @('dist\TiBackUp.exe', 'dist\TiBackUpService.exe', 'dist\TiBackUpSetup.exe') -DestinationPath $zip -Force
           "PACKAGE=$zip" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
