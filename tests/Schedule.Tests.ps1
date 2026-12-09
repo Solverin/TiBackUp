@@ -1,0 +1,52 @@
+$ErrorActionPreference = 'Stop'
+$assembly = [Reflection.Assembly]::LoadFrom((Resolve-Path "$PSScriptRoot\..\dist\TiBackUp.exe").Path)
+$type = $assembly.GetType('TiBackUp.Job', $true)
+$unit = $assembly.GetType('TiBackUp.RepeatUnit', $true)
+$job = [Activator]::CreateInstance($type)
+$method = $type.GetMethod('IsScheduledDate', [Reflection.BindingFlags]'Instance,NonPublic')
+$due = $type.GetMethod('Due', [Reflection.BindingFlags]'Instance,NonPublic')
+function Check-Date([string]$date, [bool]$expected) {
+    $actual = $method.Invoke($job, [object[]]@([datetime]::ParseExact($date,'yyyy-MM-dd',[Globalization.CultureInfo]::InvariantCulture)))
+    if ($actual -ne $expected) { throw "Unexpected schedule result for $date (expected $expected, got $actual)" }
+}
+$job.StartDate = [datetime]'2026-01-31'
+$job.Repeat = [Enum]::Parse($unit, 'Months')
+$job.Every = 1
+Check-Date '2026-01-30' $false
+Check-Date '2026-01-31' $true
+Check-Date '2026-02-28' $true
+Check-Date '2026-03-28' $false
+Check-Date '2026-03-31' $true
+$job.Every = 3
+Check-Date '2026-02-28' $false
+Check-Date '2026-04-30' $true
+$job.StartDate = [datetime]'2028-01-31'
+$job.Every = 1
+Check-Date '2028-02-29' $true
+$job.Repeat = [Enum]::Parse($unit, 'Weeks')
+$job.StartDate = [datetime]'2026-01-01'
+$job.Every = 2
+Check-Date '2026-01-08' $false
+Check-Date '2026-01-15' $true
+$job.Repeat = [Enum]::Parse($unit, 'Days')
+$job.Every = 3
+Check-Date '2026-01-03' $false
+Check-Date '2026-01-04' $true
+$job.Every = 0
+Check-Date '2026-01-04' $false
+$job.Repeat = [Enum]::Parse($unit, 'Legacy')
+$job.Days = 1
+Check-Date '2026-01-05' $true
+Check-Date '2026-01-06' $false
+$job.Repeat = [Enum]::Parse($unit, 'Days')
+$job.Every = 1
+$job.Enabled = $true
+$job.At = '02:00'
+$job.ScheduleSince = [datetime]::SpecifyKind([datetime]'2025-12-01', [DateTimeKind]::Utc)
+$now = [datetime]::SpecifyKind([datetime]'2026-01-05T02:00:20', [DateTimeKind]::Local)
+$slot = $due.Invoke($job, [object[]]@($now, [datetime]::MinValue))
+if ($null -eq $slot) { throw 'Expected scheduled launch' }
+if ($null -ne $due.Invoke($job, [object[]]@($now, $slot))) { throw 'Duplicate scheduled launch' }
+$job.Enabled = $false
+if ($null -ne $due.Invoke($job, [object[]]@($now, [datetime]::MinValue))) { throw 'Disabled schedule launched' }
+Write-Host 'Schedule tests passed.'

@@ -23,7 +23,7 @@ New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
     $options = @('/nologo', '/target:winexe', '/langversion:5', '/codepage:65001', '/optimize+')
     & $compiler @options @references "/win32manifest:$manifest" "/win32icon:$icon" "/out:$builtUi" @sources
     if ($LASTEXITCODE -ne 0) { throw 'Сборка приложения завершилась ошибкой.' }
-    & $compiler @options @references "/out:$builtService" @sources
+    & $compiler @options @references /define:SERVICE "/win32icon:$icon" "/out:$builtService" @sources
     if ($LASTEXITCODE -ne 0) { throw 'Сборка службы завершилась ошибкой.' }
 
-Write-Host "TiBackUp 1.3.1: $OutputDirectory"
+Write-Host "TiBackUp 1.4.1: $OutputDirectory"

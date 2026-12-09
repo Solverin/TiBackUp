@@ -14,18 +14,18 @@ namespace TiBackUp
         [STAThread]
         private static void Main(string[] args)
         {
-            if (args.Length == 1 && args[0] == "--service")
-            {
-                ServiceBase.Run(new BackupService());
-                return;
-            }
+#if SERVICE
+            ServiceBase.Run(new BackupService());
+#else
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             try { Application.Run(new Dashboard()); }
             catch (Exception error) { MessageBox.Show(error.Message, "TiBackUp"); }
+#endif
         }
     }
 
+#if !SERVICE
     internal sealed class Dashboard : Form
     {
         private readonly ListBox jobs = new ListBox { Dock = DockStyle.Fill };
@@ -34,13 +34,16 @@ namespace TiBackUp
             WordWrap = false, ScrollBars = ScrollBars.Both };
         private readonly Label status = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft };
         private readonly Timer timer = new Timer { Interval = 3000 };
+        private readonly bool administrator = new System.Security.Principal.WindowsPrincipal(
+            System.Security.Principal.WindowsIdentity.GetCurrent()).IsInRole(
+            System.Security.Principal.WindowsBuiltInRole.Administrator);
         private bool updating, readingCopies;
         private long logLength = -1;
         private Job Selected { get { return jobs.SelectedItem as Job; } }
 
         internal Dashboard()
         {
-            Text = "TiBackUp 1.3.1";
+            Text = "TiBackUp 1.4.1";
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             Font = new Font("Segoe UI", 10);
             ClientSize = new Size(960, 610);
@@ -60,7 +63,16 @@ namespace TiBackUp
             var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false };
             foreach (Button item in new[] { Button("Новое", () => Edit(null)), Button("Изменить", () => Edit(Selected)),
                 Button("Запустить", Queue), Button("Удалить", Delete), Button("Импорт APBackUp", Import) })
+            {
+                item.Enabled = administrator;
                 actions.Controls.Add(item);
+            }
+            if (!administrator)
+            {
+                actions.Controls.Clear();
+                actions.Controls.Add(Button("Обновить задания", () => Reload(Selected == null ? Guid.Empty : Selected.Id)));
+                actions.Controls.Add(Button("Управление (админ.)", Elevate));
+            }
             layout.Controls.Add(actions, 0, 1);
             layout.SetColumnSpan(actions, 2);
 
@@ -91,13 +103,20 @@ namespace TiBackUp
                 copies.Items.Clear();
                 RefreshCopies(false);
             };
-            jobs.DoubleClick += delegate { if (Selected != null) Safe(() => Edit(Selected)); };
+            jobs.DoubleClick += delegate { if (administrator && Selected != null) Safe(() => Edit(Selected)); };
             timer.Tick += delegate { RefreshStatus(); RefreshLog(); };
             FormClosed += delegate { timer.Dispose(); };
-            Reload(Guid.Empty);
+            try { Reload(Guid.Empty); }
+            catch (UnauthorizedAccessException) { log.Text = "Для просмотра заданий откройте управление с правами администратора."; }
             RefreshStatus();
             RefreshLog();
             timer.Start();
+        }
+
+        private void Elevate()
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Application.ExecutablePath)
+                { UseShellExecute = true, Verb = "runas", WorkingDirectory = AppDomain.CurrentDomain.BaseDirectory });
         }
 
         private Button Button(string label, Action action)
@@ -215,6 +234,7 @@ namespace TiBackUp
                 log.ScrollToCaret();
             }
             catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
         }
 
         private async void RefreshCopies(bool showErrors)
@@ -291,14 +311,15 @@ namespace TiBackUp
         private readonly TextBox exclude = new TextBox();
         private readonly TextBox archiveMask = new TextBox { MaxLength = 128 };
         private readonly TextBox at = new TextBox { Width = 62 };
-        private readonly NumericUpDown interval = new NumericUpDown { Minimum = 1, Maximum = TiBackUp.Job.MaximumInterval, Width = 80 };
-        private readonly ComboBox unit = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 95 };
         private readonly NumericUpDown keep = new NumericUpDown { Minimum = 0, Maximum = 9999, Width = 80 };
         private readonly CheckBox enable = new CheckBox { Text = "Запускать по расписанию", AutoSize = true };
         private readonly CheckBox zip = new CheckBox { Text = "ZIP / ZIP64", AutoSize = true };
         private readonly CheckBox verify = new CheckBox { Text = "Проверять записанные файлы", AutoSize = true };
         private readonly CheckBox recursive = new CheckBox { Text = "Включать подпапки", AutoSize = true };
         private readonly CheckBox copyOpenFiles = new CheckBox { Text = "Архивировать открытые файлы", AutoSize = true };
+        private readonly NumericUpDown every = new NumericUpDown { Minimum = 1, Maximum = 999, Width = 70 };
+        private readonly ComboBox repeat = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 150 };
+        private readonly DateTimePicker startDate = new DateTimePicker { Format = DateTimePickerFormat.Short, Width = 125 };
 
         internal JobEditor(Job job)
         {
@@ -308,12 +329,12 @@ namespace TiBackUp
             StartPosition = FormStartPosition.CenterParent;
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
-            ClientSize = new Size(820, 600);
+            ClientSize = new Size(820, 650);
             AutoScaleMode = AutoScaleMode.Font;
             var form = new TableLayoutPanel { Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(12), ColumnCount = 2 };
             form.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 175));
             form.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            foreach (int size in new[] { 38, 132, 42, 38, 62, 40, 40, 40, 42, 44, 46 })
+            foreach (int size in new[] { 38, 132, 42, 38, 62, 40, 40, 40, 42, 44, 40, 46 })
                 form.RowStyles.Add(new RowStyle(SizeType.Absolute, size));
             Row(form, 0, "Название", name);
             var sourceButtons = new FlowLayoutPanel { Dock = DockStyle.Fill };
@@ -371,18 +392,18 @@ namespace TiBackUp
             Row(form, 6, "", Flow(recursive, copyOpenFiles));
             Row(form, 7, "Хранить копий", Flow(keep, new Label { Text = "0 — хранить все", AutoSize = true, Margin = new Padding(8, 6, 0, 0) }));
             Row(form, 8, "Расписание", Flow(enable, at, new Label { Text = "ЧЧ:ММ, время Windows", AutoSize = true, Margin = new Padding(4, 6, 0, 0) }));
-            unit.Items.AddRange(new[] { "дней", "недель", "месяцев" });
-            interval.AccessibleName = "Количество единиц периода";
-            unit.AccessibleName = "Единица периода";
-            var recurrence = Flow(interval, unit);
-            if (job.Interval == 0 && job.Days != TiBackUp.Job.AllDaysMask)
-                recurrence.Controls.Add(new Label { Text = "Новый интервал вступит в силу после сохранения.",
-                    AutoSize = true, Margin = new Padding(4, 6, 0, 0) });
-            Row(form, 9, "Периодичность", recurrence);
+            repeat.Items.AddRange(new object[] { "День / дней", "Неделю / недель", "Месяц / месяцев" });
+            repeat.SelectedIndex = job.Repeat == RepeatUnit.Weeks ? 1 : job.Repeat == RepeatUnit.Months ? 2 : 0;
+            every.Value = Math.Max(1, Math.Min(999, job.Every));
+            DateTime anchor = job.Repeat == RepeatUnit.Legacy ? DateTime.Today : job.StartDate.Date;
+            startDate.Value = anchor < startDate.MinDate ? startDate.MinDate : anchor > startDate.MaxDate ? startDate.MaxDate : anchor;
+            Row(form, 9, "Повторять каждые", Flow(every, repeat));
+            Row(form, 10, "Дата начала", Flow(startDate));
+            enable.CheckedChanged += delegate { every.Enabled = repeat.Enabled = startDate.Enabled = at.Enabled = enable.Checked; };
             var save = new Button { Text = "Сохранить", AutoSize = true };
             var cancel = new Button { Text = "Отмена", AutoSize = true, DialogResult = DialogResult.Cancel };
             save.Click += delegate { SaveJob(); };
-            Row(form, 10, "", Flow(save, cancel));
+            Row(form, 11, "", Flow(save, cancel));
             CancelButton = cancel;
             Controls.Add(form);
             name.Text = job.Name;
@@ -392,12 +413,8 @@ namespace TiBackUp
             archiveMask.Text = String.IsNullOrWhiteSpace(job.ArchiveMask) ? ArchiveNames.DefaultMask : job.ArchiveMask;
             keep.Value = job.Keep;
             at.Text = job.At;
-            interval.Value = Math.Max(1, Math.Min(job.Interval, (int)interval.Maximum));
-            unit.SelectedIndex = Enum.IsDefined(typeof(ScheduleUnit), job.Unit) ? (int)job.Unit : 0;
             enable.Checked = job.Enabled;
-            recurrence.Enabled = enable.Checked;
-            at.Enabled = enable.Checked;
-            enable.CheckedChanged += delegate { recurrence.Enabled = at.Enabled = enable.Checked; };
+            every.Enabled = repeat.Enabled = startDate.Enabled = at.Enabled = enable.Checked;
             zip.Checked = job.Zip;
             maskPanel.Enabled = job.Zip;
             zip.CheckedChanged += delegate { maskPanel.Enabled = zip.Checked; };
@@ -468,14 +485,16 @@ namespace TiBackUp
                 ArchiveMask = archiveMask.Text.Trim(),
                 Enabled = enable.Checked, Zip = zip.Checked, Verify = verify.Checked,
                 Recursive = recursive.Checked, CopyOpenFiles = copyOpenFiles.Checked, Keep = (int)keep.Value,
-                Interval = (int)interval.Value, Unit = (ScheduleUnit)unit.SelectedIndex };
-            bool samePeriod = edit.Interval == Job.Interval && edit.Unit == Job.Unit;
-            bool convertDaily = Job.Interval == 0 && Job.Days == TiBackUp.Job.AllDaysMask &&
-                edit.Interval == 1 && edit.Unit == ScheduleUnit.Days;
-            if (edit.At == Job.At && (samePeriod || convertDaily) && edit.Enabled == Job.Enabled)
+                Repeat = (RepeatUnit)(repeat.SelectedIndex + 1), Every = (int)every.Value, StartDate = startDate.Value.Date };
+            if (Job.Repeat == RepeatUnit.Legacy && Job.Enabled && edit.Enabled && Job.Days != 127 &&
+                MessageBox.Show(this, "Старое расписание по дням недели будет заменено выбранным интервалом. Продолжить?",
+                    Text, MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
+            if (edit.At == Job.At && edit.Repeat == Job.Repeat && edit.Every == Job.Every &&
+                edit.StartDate.Date == Job.StartDate.Date && edit.Enabled == Job.Enabled)
                 edit.ScheduleSince = Job.ScheduleSince;
             try { Store.Save(edit); DialogResult = DialogResult.OK; Close(); }
             catch (Exception error) { MessageBox.Show(this, error.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error); }
         }
     }
+#endif
 }

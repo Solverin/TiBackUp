@@ -68,7 +68,7 @@ try {
     $installedScript = Join-Path $target 'Uninstall.ps1'
     if (Test-Path -LiteralPath $installedScript) { Remove-Item -LiteralPath $installedScript -Force }
     if (Test-Path -LiteralPath $key) { Remove-Item -LiteralPath $key -Force }
-    [void][System.Windows.Forms.MessageBox]::Show("TiBackUp и служба удалены. Данные сохранены в $target\Data. Резервные копии не удалялись.", 'TiBackUp', 'OK', 'Information')
+    [void][System.Windows.Forms.MessageBox]::Show("TiBackUp и служба удалены. Данные сохранены в $env:ProgramData\TiBackUp. Старый Data также не удаляется. Резервные копии не удалялись.", 'TiBackUp', 'OK', 'Information')
     exit 0
 } catch {
     [void][System.Windows.Forms.MessageBox]::Show($_.Exception.Message, 'TiBackUp — удаление не завершено', 'OK', 'Error')

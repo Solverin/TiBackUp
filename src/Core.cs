@@ -10,18 +10,10 @@ using System.Xml.Serialization;
 
 namespace TiBackUp
 {
-    public enum ScheduleUnit
-    {
-        Days,
-        Weeks,
-        Months
-    }
+    public enum RepeatUnit { Legacy, Days, Weeks, Months }
 
     public sealed class Job
     {
-        internal const int MaximumInterval = 9999;
-        internal const int AllDaysMask = 127;
-
         public Guid Id = Guid.NewGuid();
         public string Name = "";
         public string Sources = "";
@@ -34,14 +26,13 @@ namespace TiBackUp
         public bool CopyOpenFiles;
         public int Keep = 7;
         public bool Enabled;
-        public int Days = AllDaysMask;
-        public int Interval;
-        public ScheduleUnit Unit;
+        // Retained for reading jobs saved by older versions.
+        public int Days = 127;
+        public RepeatUnit Repeat = RepeatUnit.Legacy;
+        public int Every = 1;
+        public DateTime StartDate = DateTime.Today;
         public string At = "02:00";
         public DateTime ScheduleSince = DateTime.UtcNow;
-
-        // Keep reading the weekday mask from older job files.
-        public bool ShouldSerializeDays() { return Interval == 0; }
 
         public override string ToString() { return Name; }
 
@@ -54,11 +45,8 @@ namespace TiBackUp
             foreach (string source in Store.SourceLines(Sources)) Source.Parse(source);
             Store.Absolute(Destination);
             if (Zip) ArchiveNames.FileName(this, DateTime.Now);
-            if (Keep < 0 || Keep > 9999)
-                throw new ArgumentException("Проверьте количество копий.");
-            bool validPeriod = Interval == 0 ? Days >= 1 && Days <= AllDaysMask : HasValidInterval();
-            if (!validPeriod)
-                throw new ArgumentException("Проверьте периодичность запуска.");
+            if (Keep < 0 || Keep > 9999 || !ValidSchedule())
+                throw new ArgumentException("Проверьте периодичность и количество копий.");
             TimeSpan time;
             if (!TryTime(out time))
                 throw new ArgumentException("Время запуска вводится в формате ЧЧ:ММ.");
@@ -69,60 +57,45 @@ namespace TiBackUp
             return TimeSpan.TryParseExact(At, @"hh\:mm", CultureInfo.InvariantCulture, out value);
         }
 
+        private bool ValidSchedule()
+        {
+            return Repeat == RepeatUnit.Legacy ? Days >= 1 && Days <= 127 :
+                Enum.IsDefined(typeof(RepeatUnit), Repeat) && Every >= 1 && Every <= 999 && StartDate.Year >= 1753;
+        }
+
+        internal bool IsScheduledDate(DateTime date)
+        {
+            date = date.Date;
+            if (!ValidSchedule()) return false;
+            if (Repeat == RepeatUnit.Legacy)
+                return (Days & (1 << (((int)date.DayOfWeek + 6) % 7))) != 0;
+            DateTime anchor = StartDate.Date;
+            if (date < anchor) return false;
+            int elapsed = (date - anchor).Days;
+            if (Repeat == RepeatUnit.Days) return elapsed % Every == 0;
+            if (Repeat == RepeatUnit.Weeks) return elapsed % (7 * Every) == 0;
+            int months = (date.Year - anchor.Year) * 12 + date.Month - anchor.Month;
+            return months % Every == 0 && date.Day == Math.Min(anchor.Day, DateTime.DaysInMonth(date.Year, date.Month));
+        }
+
         internal DateTime? Due(DateTime now, DateTime last)
         {
             TimeSpan at;
-            if (!Enabled || !TryTime(out at)) return null;
+            if (!Enabled || !TryTime(out at) || !IsScheduledDate(now))
+                return null;
             DateTime slot = now.Date.Add(at);
-            if (now < slot || now - slot >= TimeSpan.FromMinutes(1)) return null;
+            if (now < slot || now >= slot.AddMinutes(1)) return null;
             // Subtract elapsed seconds from the actual UTC clock, including at a DST transition.
             DateTime utc = now.ToUniversalTime().Subtract(now - slot);
-            return utc >= ScheduleSince && utc > last && IsScheduledDate(slot.Date, at) &&
-                (last < ScheduleSince || last == DateTime.MinValue ||
+            return utc >= ScheduleSince && utc > last && (last < ScheduleSince || last == DateTime.MinValue ||
                 last.ToLocalTime().Date != slot.Date) ? (DateTime?)utc : null;
-        }
-
-        private bool HasValidInterval()
-        {
-            return Interval > 0 && Interval <= MaximumInterval && Enum.IsDefined(typeof(ScheduleUnit), Unit);
-        }
-
-        private bool IsScheduledDate(DateTime date, TimeSpan at)
-        {
-            if (Interval == 0)
-                return (Days & (1 << (((int)date.DayOfWeek + 6) % 7))) != 0;
-            if (!HasValidInterval()) return false;
-
-            DateTime since = ScheduleSince.ToLocalTime();
-            DateTime first = since.Date;
-            if (since.TimeOfDay > at)
-            {
-                if (date <= first) return false;
-                first = first.AddDays(1);
-            }
-            if (date < first) return false;
-
-            int elapsedDays = (date - first).Days;
-            switch (Unit)
-            {
-                case ScheduleUnit.Days:
-                    return elapsedDays % Interval == 0;
-                case ScheduleUnit.Weeks:
-                    return elapsedDays % (7 * Interval) == 0;
-                case ScheduleUnit.Months:
-                    int months = (date.Year - first.Year) * 12 + date.Month - first.Month;
-                    return months % Interval == 0 &&
-                        date.Day == Math.Min(first.Day, DateTime.DaysInMonth(date.Year, date.Month));
-                default:
-                    return false;
-            }
         }
     }
 
     internal static class Store
     {
         internal const string ServiceName = "TiBackUp";
-        internal static readonly string Root = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Data");
+        internal static readonly string Root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "TiBackUp");
         internal static readonly string Jobs = Path.Combine(Root, "Jobs");
         internal static readonly string Runs = Path.Combine(Root, "Runs");
         internal static readonly string Queue = Path.Combine(Root, "Queue");

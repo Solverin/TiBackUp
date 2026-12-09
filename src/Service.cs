@@ -97,6 +97,7 @@ namespace TiBackUp
         }
     }
 
+#if SERVICE
     internal sealed class BackupService : ServiceBase
     {
         private CancellationTokenSource stop;
@@ -234,4 +235,5 @@ namespace TiBackUp
             }
         }
     }
+#endif
 }

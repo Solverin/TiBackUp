@@ -1,9 +1,11 @@
-﻿$ErrorActionPreference = 'Stop'
+﻿param([switch]$Prebuilt)
+$ErrorActionPreference = 'Stop'
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $principal = New-Object Security.Principal.WindowsPrincipal($identity)
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     $powershell = Join-Path $PSHOME 'powershell.exe'
     $arguments = '-NoProfile -ExecutionPolicy Bypass -File "' + $PSCommandPath + '"'
+    if ($Prebuilt) { $arguments += ' -Prebuilt' }
     try {
         $elevated = Start-Process -FilePath $powershell -Verb RunAs -ArgumentList $arguments -Wait -PassThru
         exit $elevated.ExitCode
@@ -16,6 +18,7 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
 $serviceName = 'TiBackUp'
 $programFiles = [Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)
 $target = Join-Path $programFiles $serviceName
+$dataDir = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData)) 'TiBackUp'
 $created = $false
 $registered = $false
 $shortcut = $null
@@ -24,6 +27,70 @@ $staging = $null
 $replaced = @()
 $resumeService = $false
 $keepStaging = $false
+
+function Assert-PlainDirectory([string]$path) {
+    $item = Get-Item -LiteralPath $path -Force
+    if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "Небезопасный каталог: $path" }
+}
+function New-DataAcl {
+    $acl = New-Object System.Security.AccessControl.DirectorySecurity
+    $acl.SetAccessRuleProtection($true, $false)
+    $admins = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')
+    $acl.SetOwner($admins)
+    foreach ($sid in @($admins, (New-Object System.Security.Principal.SecurityIdentifier('S-1-5-18')), (New-Object System.Security.Principal.SecurityIdentifier('S-1-3-4')), $identity.User)) {
+        $rights = if ($sid.Value -in @('S-1-5-32-544','S-1-5-18')) { 'FullControl' } else { 'ReadAndExecute' }
+        $rule = New-Object System.Security.AccessControl.FileSystemAccessRule($sid,$rights,'ContainerInherit,ObjectInherit','None','Allow')
+        $acl.AddAccessRule($rule)
+    }
+    return $acl
+}
+function Assert-DataAcl([string]$path) {
+    Assert-PlainDirectory $path
+    $acl = Get-Acl -LiteralPath $path
+    $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+    if ($owner -notin @('S-1-5-32-544','S-1-5-18') -or -not $acl.AreAccessRulesProtected) { throw "Недоверенный владелец или наследование ACL: $path" }
+    $mask = [int][Security.AccessControl.FileSystemRights]::ReadAndExecute -bor [int][Security.AccessControl.FileSystemRights]::Synchronize
+    foreach ($rule in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])) {
+        if ($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference.Value -notin @('S-1-5-32-544','S-1-5-18') -and (([int]$rule.FileSystemRights -band (-bnot $mask)) -ne 0)) { throw "Недоверенные права записи: $path" }
+    }
+}
+function Copy-DataTree([string]$source,[string]$destination) {
+    Assert-PlainDirectory $source
+    foreach ($item in Get-ChildItem -LiteralPath $source -Force) {
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Недопустимая ссылка в старых данных: $($item.FullName)" }
+        $dest = Join-Path $destination $item.Name
+        if ($item.PSIsContainer) {
+            [void][IO.Directory]::CreateDirectory($dest)
+            Copy-DataTree $item.FullName $dest
+        } else { [IO.File]::Copy($item.FullName,$dest,$false) }
+    }
+}
+function Initialize-Data {
+    $legacy = Join-Path $target 'Data'
+    if (Test-Path -LiteralPath $dataDir) {
+        Assert-DataAcl $dataDir
+        if ($installed -and (Test-Path -LiteralPath $legacy) -and ([Diagnostics.FileVersionInfo]::GetVersionInfo($uiExe).FileMajorPart -eq 1) -and ([Diagnostics.FileVersionInfo]::GetVersionInfo($uiExe).FileMinorPart -lt 4)) {
+            throw 'Обнаружены два набора данных. Сохраните оба и устраните конфликт вручную перед обновлением.'
+        }
+    } else {
+        $tempData = $dataDir + '-' + [Guid]::NewGuid().ToString('N')
+        [void][IO.Directory]::CreateDirectory($tempData,(New-DataAcl))
+        Assert-DataAcl $tempData
+        try {
+            if (Test-Path -LiteralPath $legacy) { Copy-DataTree $legacy $tempData }
+            foreach ($name in 'Jobs','Queue','Runs','Archives') { [void][IO.Directory]::CreateDirectory((Join-Path $tempData $name)) }
+            [IO.Directory]::Move($tempData,$dataDir)
+        } finally {
+            if (Test-Path -LiteralPath $tempData) { Remove-Item -LiteralPath $tempData -Recurse -Force }
+        }
+    }
+    foreach ($name in 'Jobs','Queue','Runs','Archives') {
+        $folder = Join-Path $dataDir $name
+        [void][IO.Directory]::CreateDirectory($folder)
+        Assert-PlainDirectory $folder
+    }
+}
+
 function Register-Product {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Uninstall.ps1') -Destination $target -Force
     $uninstallScript = Join-Path $target 'Uninstall.ps1'
@@ -31,7 +98,7 @@ function Register-Product {
     $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $uninstall = '"' + $powershell + '" -NoProfile -ExecutionPolicy Bypass -File "' + $uninstallScript + '"'
     New-Item -Path $key -Force | Out-Null
-    foreach ($pair in @(@('DisplayName','TiBackUp'), @('DisplayVersion','1.3.1'),
+    foreach ($pair in @(@('DisplayName','TiBackUp'), @('DisplayVersion','1.4.1'), @('Publisher','TiBackUp Project'),
         @('InstallLocation',$target), @('DisplayIcon',$uiExe), @('UninstallString',$uninstall))) {
         New-ItemProperty -Path $key -Name $pair[0] -Value $pair[1] -PropertyType String -Force | Out-Null
     }
@@ -46,6 +113,8 @@ function Register-Product {
     Set-Service -Name $serviceName -DisplayName 'TiBackUp'
 }
 try {
+    $releaseKey = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full' -Name Release
+    if ($releaseKey.Release -lt 528040) { throw 'Требуется .NET Framework 4.8.' }
     # Do not run both generations against the same backup destinations.
     if (Get-Service -Name 'TihiyBackup' -ErrorAction SilentlyContinue) {
         throw 'Обнаружена прежняя служба TihiyBackup. Удалите прежнюю установку и перенесите Data по инструкции README.md.'
@@ -54,7 +123,7 @@ try {
         throw 'Закройте процессы прежней версии TihiyBackup.'
     }
     $oldData = Join-Path $programFiles 'TihiyBackup\Data'
-    if ((Test-Path -LiteralPath $oldData) -and -not (Test-Path -LiteralPath (Join-Path $target 'Data'))) {
+    if ((Test-Path -LiteralPath $oldData) -and -not (Test-Path -LiteralPath $dataDir) -and -not (Test-Path -LiteralPath (Join-Path $target 'Data'))) {
         throw 'Обнаружены прежние данные. Скопируйте Data в новый каталог по инструкции README.md, затем повторите установку.'
     }
     $productKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\TiBackUp'
@@ -63,11 +132,14 @@ try {
             throw 'Удалите запись прежней установки штатным деинсталлятором перед установкой.'
         }
     }
+    if (Test-Path -LiteralPath $target) { Assert-PlainDirectory $target }
     $installed = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
     $uiExe = Join-Path $target 'TiBackUp.exe'
     $serviceExe = Join-Path $target 'TiBackUpService.exe'
     $command = '"' + $serviceExe + '" --service'
     if ($installed) {
+        $account = (Get-CimInstance Win32_Service -Filter "Name='TiBackUp'").StartName
+        if ($account -ne 'LocalSystem') { throw 'Для обновления службы с отдельной учетной записью требуется ручная настройка прав ProgramData. Установка отменена.' }
         $key = "HKLM:\SYSTEM\CurrentControlSet\Services\$serviceName"
         $current = (Get-ItemProperty -LiteralPath $key -Name ImagePath).ImagePath
         if ($current -ne $command -or -not (Test-Path -LiteralPath $uiExe -PathType Leaf) -or
@@ -81,8 +153,8 @@ try {
         $entries = @(Get-ChildItem -LiteralPath $target -Force)
         $folder = Get-Item -LiteralPath $target -Force
         if (($folder.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-            $entries.Count -ne 1 -or $entries[0].Name -ne 'Data' -or
-            -not $entries[0].PSIsContainer -or ($entries[0].Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            ($entries.Count -ne 0 -and ($entries.Count -ne 1 -or $entries[0].Name -ne 'Data' -or
+            -not $entries[0].PSIsContainer -or ($entries[0].Attributes -band [IO.FileAttributes]::ReparsePoint)))) {
             throw "Папка установки уже существует: $target"
         }
     }
@@ -92,16 +164,17 @@ try {
             New-Item -Path $target -ItemType Directory | Out-Null
             $created = $true
         }
-        $dataDir = Join-Path $target 'Data'
-        New-Item -Path $dataDir -ItemType Directory -Force | Out-Null
-        foreach ($name in 'Jobs', 'Queue', 'Runs') {
-            New-Item -Path (Join-Path $dataDir $name) -ItemType Directory -Force | Out-Null
-        }
     }
     $staging = Join-Path $target ('setup-' + [Guid]::NewGuid().ToString('N'))
     New-Item -Path $staging -ItemType Directory | Out-Null
 
-    & (Join-Path $PSScriptRoot 'Build.ps1') -OutputDirectory $staging
+    if ($Prebuilt) {
+        foreach ($name in 'TiBackUp.exe','TiBackUpService.exe') {
+            $source = Join-Path (Join-Path $PSScriptRoot 'dist') $name
+            if ([Reflection.AssemblyName]::GetAssemblyName($source).Version.ToString() -ne '1.4.1.0') { throw 'Неверная версия EXE.' }
+            Copy-Item -LiteralPath $source -Destination $staging
+        }
+    } else { & (Join-Path $PSScriptRoot 'Build.ps1') -OutputDirectory $staging }
     $builtUi = Join-Path $staging 'TiBackUp.exe'
     $builtService = Join-Path $staging 'TiBackUpService.exe'
 
@@ -112,6 +185,7 @@ try {
             Stop-Service -Name $serviceName
             $installed.WaitForStatus('Stopped', [TimeSpan]::FromMinutes(2))
         }
+        Initialize-Data
         foreach ($item in $builtUi, $builtService) {
             $destination = Join-Path $target ([IO.Path]::GetFileName($item))
             $previous = $item + '.previous'
@@ -124,6 +198,7 @@ try {
         exit 0
     }
 
+    Initialize-Data
     [IO.File]::Move($builtUi, $uiExe)
     $moved += $uiExe
     [IO.File]::Move($builtService, $serviceExe)
@@ -165,11 +240,8 @@ try {
             Remove-Item -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\TiBackUp' -Force -ErrorAction SilentlyContinue
             Remove-Item -LiteralPath (Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::CommonPrograms)) 'TiBackUp.lnk') -Force -ErrorAction SilentlyContinue
         }
-        if ($created) { Remove-Item -LiteralPath $target -Recurse -Force -ErrorAction SilentlyContinue }
-        else {
-            foreach ($path in $moved) { Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue }
-            if ($registered) { Remove-Item -LiteralPath (Join-Path $target 'Uninstall.ps1') -Force -ErrorAction SilentlyContinue }
-        }
+        foreach ($path in $moved) { Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue }
+        if ($registered) { Remove-Item -LiteralPath (Join-Path $target 'Uninstall.ps1') -Force -ErrorAction SilentlyContinue }
     }
     exit 1
 } finally {
