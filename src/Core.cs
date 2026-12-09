@@ -10,8 +10,18 @@ using System.Xml.Serialization;
 
 namespace TiBackUp
 {
+    public enum ScheduleUnit
+    {
+        Days,
+        Weeks,
+        Months
+    }
+
     public sealed class Job
     {
+        internal const int MaximumInterval = 9999;
+        internal const int AllDaysMask = 127;
+
         public Guid Id = Guid.NewGuid();
         public string Name = "";
         public string Sources = "";
@@ -24,9 +34,14 @@ namespace TiBackUp
         public bool CopyOpenFiles;
         public int Keep = 7;
         public bool Enabled;
-        public int Days = 127;
+        public int Days = AllDaysMask;
+        public int Interval;
+        public ScheduleUnit Unit;
         public string At = "02:00";
         public DateTime ScheduleSince = DateTime.UtcNow;
+
+        // Keep reading the weekday mask from older job files.
+        public bool ShouldSerializeDays() { return Interval == 0; }
 
         public override string ToString() { return Name; }
 
@@ -39,8 +54,11 @@ namespace TiBackUp
             foreach (string source in Store.SourceLines(Sources)) Source.Parse(source);
             Store.Absolute(Destination);
             if (Zip) ArchiveNames.FileName(this, DateTime.Now);
-            if (Keep < 0 || Keep > 9999 || Days < 1 || Days > 127)
-                throw new ArgumentException("Проверьте дни запуска и количество копий.");
+            if (Keep < 0 || Keep > 9999)
+                throw new ArgumentException("Проверьте количество копий.");
+            bool validPeriod = Interval == 0 ? Days >= 1 && Days <= AllDaysMask : HasValidInterval();
+            if (!validPeriod)
+                throw new ArgumentException("Проверьте периодичность запуска.");
             TimeSpan time;
             if (!TryTime(out time))
                 throw new ArgumentException("Время запуска вводится в формате ЧЧ:ММ.");
@@ -54,14 +72,50 @@ namespace TiBackUp
         internal DateTime? Due(DateTime now, DateTime last)
         {
             TimeSpan at;
-            if (!Enabled || !TryTime(out at) || (Days & (1 << (((int)now.DayOfWeek + 6) % 7))) == 0)
-                return null;
+            if (!Enabled || !TryTime(out at)) return null;
             DateTime slot = now.Date.Add(at);
-            if (now < slot || now >= slot.AddMinutes(1)) return null;
+            if (now < slot || now - slot >= TimeSpan.FromMinutes(1)) return null;
             // Subtract elapsed seconds from the actual UTC clock, including at a DST transition.
             DateTime utc = now.ToUniversalTime().Subtract(now - slot);
-            return utc >= ScheduleSince && utc > last && (last < ScheduleSince || last == DateTime.MinValue ||
+            return utc >= ScheduleSince && utc > last && IsScheduledDate(slot.Date, at) &&
+                (last < ScheduleSince || last == DateTime.MinValue ||
                 last.ToLocalTime().Date != slot.Date) ? (DateTime?)utc : null;
+        }
+
+        private bool HasValidInterval()
+        {
+            return Interval > 0 && Interval <= MaximumInterval && Enum.IsDefined(typeof(ScheduleUnit), Unit);
+        }
+
+        private bool IsScheduledDate(DateTime date, TimeSpan at)
+        {
+            if (Interval == 0)
+                return (Days & (1 << (((int)date.DayOfWeek + 6) % 7))) != 0;
+            if (!HasValidInterval()) return false;
+
+            DateTime since = ScheduleSince.ToLocalTime();
+            DateTime first = since.Date;
+            if (since.TimeOfDay > at)
+            {
+                if (date <= first) return false;
+                first = first.AddDays(1);
+            }
+            if (date < first) return false;
+
+            int elapsedDays = (date - first).Days;
+            switch (Unit)
+            {
+                case ScheduleUnit.Days:
+                    return elapsedDays % Interval == 0;
+                case ScheduleUnit.Weeks:
+                    return elapsedDays % (7 * Interval) == 0;
+                case ScheduleUnit.Months:
+                    int months = (date.Year - first.Year) * 12 + date.Month - first.Month;
+                    return months % Interval == 0 &&
+                        date.Day == Math.Min(first.Day, DateTime.DaysInMonth(date.Year, date.Month));
+                default:
+                    return false;
+            }
         }
     }
 
