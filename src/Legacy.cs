@@ -177,7 +177,7 @@ namespace TiBackUp
                     string name = Field(section, 0);
                     var job = new Job { Name = String.IsNullOrWhiteSpace(name) ? section.Name : name,
                         Sources = String.Join(Environment.NewLine, Field(section, 1).Split(';').Select(x => x.Trim().Trim('"'))),
-                        Destination = Field(section, 2), Exclude = Field(section, 3) };
+                        Destination = Field(section, 2), Exclude = Field(section, 3), Interval = 1 };
                     string recursion = Field(section, 4).ToLowerInvariant();
                     if (new[] { "0", "false", "no" }.Contains(recursion)) job.Recursive = false;
                     else if (!new[] { "", "1", "true", "yes", "-1" }.Contains(recursion))

@@ -291,13 +291,14 @@ namespace TiBackUp
         private readonly TextBox exclude = new TextBox();
         private readonly TextBox archiveMask = new TextBox { MaxLength = 128 };
         private readonly TextBox at = new TextBox { Width = 62 };
+        private readonly NumericUpDown interval = new NumericUpDown { Minimum = 1, Maximum = TiBackUp.Job.MaximumInterval, Width = 80 };
+        private readonly ComboBox unit = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 95 };
         private readonly NumericUpDown keep = new NumericUpDown { Minimum = 0, Maximum = 9999, Width = 80 };
         private readonly CheckBox enable = new CheckBox { Text = "Запускать по расписанию", AutoSize = true };
         private readonly CheckBox zip = new CheckBox { Text = "ZIP / ZIP64", AutoSize = true };
         private readonly CheckBox verify = new CheckBox { Text = "Проверять записанные файлы", AutoSize = true };
         private readonly CheckBox recursive = new CheckBox { Text = "Включать подпапки", AutoSize = true };
         private readonly CheckBox copyOpenFiles = new CheckBox { Text = "Архивировать открытые файлы", AutoSize = true };
-        private readonly CheckBox[] days = new CheckBox[7];
 
         internal JobEditor(Job job)
         {
@@ -370,10 +371,14 @@ namespace TiBackUp
             Row(form, 6, "", Flow(recursive, copyOpenFiles));
             Row(form, 7, "Хранить копий", Flow(keep, new Label { Text = "0 — хранить все", AutoSize = true, Margin = new Padding(8, 6, 0, 0) }));
             Row(form, 8, "Расписание", Flow(enable, at, new Label { Text = "ЧЧ:ММ, время Windows", AutoSize = true, Margin = new Padding(4, 6, 0, 0) }));
-            string[] names = { "Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс" };
-            for (int i = 0; i < days.Length; i++) days[i] = new CheckBox { Text = names[i], AutoSize = true,
-                Checked = (job.Days & (1 << i)) != 0 };
-            Row(form, 9, "Дни запуска", Flow(days));
+            unit.Items.AddRange(new[] { "дней", "недель", "месяцев" });
+            interval.AccessibleName = "Количество единиц периода";
+            unit.AccessibleName = "Единица периода";
+            var recurrence = Flow(interval, unit);
+            if (job.Interval == 0 && job.Days != TiBackUp.Job.AllDaysMask)
+                recurrence.Controls.Add(new Label { Text = "Новый интервал вступит в силу после сохранения.",
+                    AutoSize = true, Margin = new Padding(4, 6, 0, 0) });
+            Row(form, 9, "Периодичность", recurrence);
             var save = new Button { Text = "Сохранить", AutoSize = true };
             var cancel = new Button { Text = "Отмена", AutoSize = true, DialogResult = DialogResult.Cancel };
             save.Click += delegate { SaveJob(); };
@@ -387,7 +392,12 @@ namespace TiBackUp
             archiveMask.Text = String.IsNullOrWhiteSpace(job.ArchiveMask) ? ArchiveNames.DefaultMask : job.ArchiveMask;
             keep.Value = job.Keep;
             at.Text = job.At;
+            interval.Value = Math.Max(1, Math.Min(job.Interval, (int)interval.Maximum));
+            unit.SelectedIndex = Enum.IsDefined(typeof(ScheduleUnit), job.Unit) ? (int)job.Unit : 0;
             enable.Checked = job.Enabled;
+            recurrence.Enabled = enable.Checked;
+            at.Enabled = enable.Checked;
+            enable.CheckedChanged += delegate { recurrence.Enabled = at.Enabled = enable.Checked; };
             zip.Checked = job.Zip;
             maskPanel.Enabled = job.Zip;
             zip.CheckedChanged += delegate { maskPanel.Enabled = zip.Checked; };
@@ -457,9 +467,12 @@ namespace TiBackUp
                 Destination = destination.Text.Trim(), Exclude = exclude.Text, At = at.Text.Trim(),
                 ArchiveMask = archiveMask.Text.Trim(),
                 Enabled = enable.Checked, Zip = zip.Checked, Verify = verify.Checked,
-                Recursive = recursive.Checked, CopyOpenFiles = copyOpenFiles.Checked, Keep = (int)keep.Value, Days = 0 };
-            for (int i = 0; i < days.Length; i++) if (days[i].Checked) edit.Days |= 1 << i;
-            if (edit.At == Job.At && edit.Days == Job.Days && edit.Enabled == Job.Enabled)
+                Recursive = recursive.Checked, CopyOpenFiles = copyOpenFiles.Checked, Keep = (int)keep.Value,
+                Interval = (int)interval.Value, Unit = (ScheduleUnit)unit.SelectedIndex };
+            bool samePeriod = edit.Interval == Job.Interval && edit.Unit == Job.Unit;
+            bool convertDaily = Job.Interval == 0 && Job.Days == TiBackUp.Job.AllDaysMask &&
+                edit.Interval == 1 && edit.Unit == ScheduleUnit.Days;
+            if (edit.At == Job.At && (samePeriod || convertDaily) && edit.Enabled == Job.Enabled)
                 edit.ScheduleSince = Job.ScheduleSince;
             try { Store.Save(edit); DialogResult = DialogResult.OK; Close(); }
             catch (Exception error) { MessageBox.Show(this, error.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error); }
