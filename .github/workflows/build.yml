@@ -94,10 +94,14 @@ jobs:
       cancel-in-progress: false
     steps:
       - name: Download verified build
-        uses: actions/download-artifact@v7
-        with:
-          name: TiBackUp-Windows
-          path: release-files
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name TiBackUp-Windows --dir release-files
+          test -s "release-files/TiBackUp-Windows-${{ needs.build.outputs.version }}.zip"
+          test -s "release-files/dist/TiBackUpSetup.exe"
       - name: Publish new version
         shell: bash
         env:
