@@ -2,7 +2,7 @@ name: Build TiBackUp
 
 on:
   push:
-    branches: [main, develop]
+    branches: [main, develop, 'feature/msix-store-compatibility']
     tags: ['v*']
   pull_request:
     branches: [main, develop]
