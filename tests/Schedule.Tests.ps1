@@ -92,8 +92,19 @@ try {
     $accept = [Func[IO.Stream,bool]] { param($stream) return $true }
     $failed = $false
     try { $deleteFile.Invoke($null, [object[]]@($testPath.PSObject.BaseObject, $modified.PSObject.BaseObject, $reject.PSObject.BaseObject, $cancel.PSObject.BaseObject)) }
-    catch [Reflection.TargetInvocationException] { $failed = $true }
+    catch {
+        # PowerShell can unwrap TargetInvocationException into MethodInvocationException.
+        # Accept only the expected IOException from the content guard.
+        $cause = $_.Exception
+        while ($null -ne $cause -and -not ($cause -is [IO.IOException])) {
+            $cause = $cause.InnerException
+        }
+        $expected = -join ([char[]]@(1057,1086,1076,1077,1088,1078,1080,1084,1086,1077,32,1080,1089,1093,1086,1076,1085,1080,1082,1072,32,1080,1079,1084,1077,1085,1080,1083,1086,1089,1100,32,1087,1086,1089,1083,1077,32,1082,1086,1087,1080,1088,1086,1074,1072,1085,1080,1103,46))
+        if ($null -eq $cause -or $cause.Message -ne $expected) { throw }
+        $failed = $true
+    }
     if (-not $failed -or -not [IO.File]::Exists($testPath)) { throw 'Unverified source was deleted' }
+    if ([IO.File]::ReadAllText($testPath) -ne 'backup test') { throw 'Rejected source was modified' }
     $deleteFile.Invoke($null, [object[]]@($testPath.PSObject.BaseObject, $modified.PSObject.BaseObject, $accept.PSObject.BaseObject, $cancel.PSObject.BaseObject))
     if ([IO.File]::Exists($testPath)) { throw 'Verified source was not deleted' }
 } finally { Remove-Item -LiteralPath $testPath -Force -ErrorAction SilentlyContinue }
