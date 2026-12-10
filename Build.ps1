@@ -15,7 +15,7 @@ New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
         ForEach-Object { $_.FullName })
     $references = @('System.dll', 'System.Core.dll', 'System.Drawing.dll', 'System.Windows.Forms.dll',
         'System.ServiceProcess.dll', 'System.IO.Compression.dll', 'System.IO.Compression.FileSystem.dll',
-        'System.Xml.dll', 'System.Management.dll') | ForEach-Object { '/reference:' + (Join-Path $frameworkDir $_) }
+        'System.Xml.dll', 'System.Management.dll', 'System.Security.dll') | ForEach-Object { '/reference:' + (Join-Path $frameworkDir $_) }
     $icon = Join-Path $PSScriptRoot 'src\TiBackUp.ico'
     $manifest = Join-Path $PSScriptRoot 'src\App.manifest'
     $builtUi = Join-Path $OutputDirectory 'TiBackUp.exe'
@@ -26,4 +26,4 @@ New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
     & $compiler @options @references /define:SERVICE "/win32icon:$icon" "/out:$builtService" @sources
     if ($LASTEXITCODE -ne 0) { throw 'Сборка службы завершилась ошибкой.' }
 
-Write-Host "TiBackUp 1.4.4: $OutputDirectory"
+Write-Host "TiBackUp 1.4.5: $OutputDirectory"

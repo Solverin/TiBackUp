@@ -45,11 +45,12 @@ namespace TiBackUp
         private bool serviceStopped;
         private bool updating, readingCopies;
         private long logLength = -1;
+        private readonly CheckBox allLogs = new CheckBox { Text = "Общий журнал", AutoSize = true };
         private Job Selected { get { return jobs.SelectedItem as Job; } }
 
         internal Dashboard()
         {
-            Text = "TiBackUp 1.4.4";
+            Text = "TiBackUp 1.4.5";
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             Font = new Font("Segoe UI", 10);
             ClientSize = new Size(960, 610);
@@ -91,7 +92,13 @@ namespace TiBackUp
             recoveryPanel.Controls.Add(copies, 0, 1);
             recovery.Controls.Add(recoveryPanel);
             var journal = new TabPage("Журнал") { Padding = new Padding(8) };
-            journal.Controls.Add(log);
+            var journalPanel = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1 };
+            journalPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
+            journalPanel.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            journalPanel.Controls.Add(allLogs, 0, 0);
+            journalPanel.Controls.Add(log, 0, 1);
+            journal.Controls.Add(journalPanel);
+            allLogs.CheckedChanged += delegate { logLength = -1; RefreshLog(); };
             tabs.TabPages.Add(recovery);
             tabs.TabPages.Add(journal);
             layout.Controls.Add(tabs, 1, 2);
@@ -102,6 +109,7 @@ namespace TiBackUp
             {
                 if (updating) return;
                 copies.Items.Clear();
+                logLength = -1; RefreshLog();
                 RefreshCopies(false);
             };
             jobs.DoubleClick += delegate { if (Selected != null) Safe(() => Edit(Selected)); };
@@ -214,6 +222,7 @@ namespace TiBackUp
             }
             finally { updating = false; }
             RefreshJobStates();
+            logLength = -1; RefreshLog();
             copies.Items.Clear();
             RefreshCopies(false);
         }
@@ -288,11 +297,14 @@ namespace TiBackUp
                 {
                     if (stream.Length == logLength) return;
                     logLength = stream.Length;
-                    stream.Seek(Math.Max(0, logLength - 128 * 1024), SeekOrigin.Begin);
+                    // Scan all records for selected job; display last 128 KiB of filtered text.
+                    stream.Seek(allLogs.Checked ? Math.Max(0, logLength - 128 * 1024) : 0, SeekOrigin.Begin);
                     using (var reader = new StreamReader(stream))
                     {
                         if (stream.Position != 0) reader.ReadLine();
-                        log.Text = reader.ReadToEnd();
+                        string filtered = allLogs.Checked ? Store.FilterLog(reader.ReadToEnd(), null) :
+                            Selected == null ? "" : Store.FilterLog(reader.ReadToEnd(), Selected.Id);
+                        log.Text = filtered.Length > 131072 ? filtered.Substring(filtered.Length - 131072) : filtered;
                     }
                 }
                 log.SelectionStart = log.TextLength;
@@ -313,7 +325,7 @@ namespace TiBackUp
                 {
                     try
                     {
-                        BackupCopy[] result = await Task.Run(() => Backup.Copies(job).ToArray());
+                        BackupCopy[] result = await Task.Run(() => { using (NetworkAccess.Connect(job)) return Backup.Copies(job).ToArray(); });
                         if (IsDisposed || Selected == job)
                         {
                             if (!IsDisposed)
@@ -338,16 +350,16 @@ namespace TiBackUp
         private void RestoreSelected()
         {
             var snapshot = copies.SelectedItem as BackupCopy;
-            if (snapshot != null) Restore(snapshot.Path);
+            if (snapshot != null) Restore(snapshot.Path, Selected);
         }
 
         private void RestoreArchive()
         {
             using (var dialog = new OpenFileDialog { Filter = "ZIP (*.zip)|*.zip" })
-                if (dialog.ShowDialog(this) == DialogResult.OK) Restore(dialog.FileName);
+                if (dialog.ShowDialog(this) == DialogResult.OK) Restore(dialog.FileName, null);
         }
 
-        private async void Restore(string path)
+        private async void Restore(string path, Job job)
         {
             string destination;
             using (var dialog = new FolderBrowserDialog { Description = "Куда восстановить файлы" })
@@ -358,10 +370,21 @@ namespace TiBackUp
             Enabled = false;
             try
             {
-                string result = await Task.Run(() => Backup.Restore(path, destination));
+                string result = await Task.Run(() => {
+                    using (NetworkAccess.Connect(job))
+                        return Backup.Restore(path, destination);
+                });
+                if (job != null) Store.Log(job, " — восстановлено: " + path + " -> " + result);
+                else Store.Log("Восстановлено: " + path + " -> " + result);
+                logLength = -1; RefreshLog();
                 if (!IsDisposed) MessageBox.Show(this, "Файлы восстановлены в папку:\r\n" + result, Text);
             }
-            catch (Exception error) { if (!IsDisposed) Error(error); }
+            catch (Exception error) {
+                if (job != null) Store.Log(job, " — ошибка восстановления: " + error.Message);
+                else Store.Log("Ошибка восстановления: " + error.Message);
+                logLength = -1; RefreshLog();
+                if (!IsDisposed) Error(error);
+            }
             finally { if (!IsDisposed) Enabled = true; }
         }
     }
@@ -384,16 +407,19 @@ namespace TiBackUp
         private readonly CheckBox zip = new CheckBox { Text = "ZIP / ZIP64", AutoSize = true };
         private readonly CheckBox verify = new CheckBox { Text = "Проверять записанные файлы", AutoSize = true };
         private readonly CheckBox recursive = new CheckBox { Text = "Включать подпапки", AutoSize = true };
-        private readonly CheckBox copyOpenFiles = new CheckBox { Text = "Архивировать открытые файлы", AutoSize = true };
+        private readonly CheckBox copyOpenFiles = new CheckBox { Text = "Обрабатывать открытые файлы", AutoSize = true };
         private readonly ComboBox compression = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 220 };
-        private readonly CheckBox deleteSources = new CheckBox { Text = "Удалять исходные файлы после проверки ZIP", AutoSize = true };
+        private readonly CheckBox deleteSources = new CheckBox { Text = "Удалять исходные файлы после проверки копии", AutoSize = true };
         private readonly NumericUpDown every = new NumericUpDown { Minimum = 1, Maximum = 999, Width = 70 };
         private readonly ComboBox repeat = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 150 };
+        private List<NetworkCredentialRecord> credentials;
+        private bool credentialsChanged;
         private readonly DateTimePicker startDate = new DateTimePicker { Format = DateTimePickerFormat.Short, Width = 125 };
 
         internal JobEditor(Job job)
         {
             Job = job;
+            credentials = NetworkAccess.Load(job.NetworkKey);
             Text = "Настройки задания";
             Font = new Font("Segoe UI", 10);
             StartPosition = FormStartPosition.CenterParent;
@@ -457,7 +483,7 @@ namespace TiBackUp
             maskPanel.Controls.Add(archiveMask, 0, 0);
             maskPanel.Controls.Add(new Label { Text = "{name} — задание, {date} — ГГГГММДД, {time} — ЧЧММСС",
                 Dock = DockStyle.Fill }, 0, 1);
-            Row(form, 4, "Маска имени ZIP", maskPanel);
+            Row(form, 4, "Маска имени копии", maskPanel);
             Row(form, 5, "Параметры", Flow(zip, verify));
             Row(form, 6, "", Flow(recursive, copyOpenFiles));
             Row(form, 7, "Хранить копий", Flow(keep, new Label { Text = "0 — хранить все", AutoSize = true, Margin = new Padding(8, 6, 0, 0) }));
@@ -478,7 +504,12 @@ namespace TiBackUp
                 job.Compression == System.IO.Compression.CompressionLevel.Fastest ? 1 : 2;
             Row(form, 11, "Качество сжатия", Flow(compression));
             Row(form, 12, "", Flow(deleteSources));
-            Row(form, 13, "", Flow(save, cancel));
+            var network = new Button { Text = "Сетевой доступ…", AutoSize = true };
+            network.Click += delegate {
+                using (var dialog = new NetworkEditor(credentials, Store.SourceLines(String.Join(Environment.NewLine, sources.Items.Cast<string>())), destination.Text))
+                    if (dialog.ShowDialog(this) == DialogResult.OK) { credentials = dialog.Records; credentialsChanged = true; }
+            };
+            Row(form, 13, "", Flow(save, cancel, network));
             CancelButton = cancel;
             Controls.Add(form);
             name.Text = job.Name;
@@ -493,14 +524,12 @@ namespace TiBackUp
             enable.Checked = job.Enabled;
             every.Enabled = repeat.Enabled = startDate.Enabled = enable.Checked;
             zip.Checked = job.Zip;
-            maskPanel.Enabled = job.Zip;
-            compression.Enabled = deleteSources.Enabled = job.Zip;
-            deleteSources.Checked = job.Zip && job.DeleteSources;
+            compression.Enabled = job.Zip;
+            deleteSources.Checked = job.DeleteSources;
             verify.Checked = job.Verify || deleteSources.Checked;
             verify.Enabled = !deleteSources.Checked;
             zip.CheckedChanged += delegate {
-                maskPanel.Enabled = compression.Enabled = deleteSources.Enabled = zip.Checked;
-                if (!zip.Checked) deleteSources.Checked = false;
+                compression.Enabled = zip.Checked;
             };
             deleteSources.CheckedChanged += delegate {
                 if (deleteSources.Checked) verify.Checked = true;
@@ -573,7 +602,7 @@ namespace TiBackUp
                 Compression = compression.SelectedIndex == 0 ? System.IO.Compression.CompressionLevel.NoCompression :
                     compression.SelectedIndex == 1 ? System.IO.Compression.CompressionLevel.Fastest :
                     System.IO.Compression.CompressionLevel.Optimal,
-                DeleteSources = zip.Checked && deleteSources.Checked,
+                DeleteSources = deleteSources.Checked, NetworkKey = Job.NetworkKey,
                 Enabled = enable.Checked, Zip = zip.Checked, Verify = verify.Checked,
                 Recursive = recursive.Checked, CopyOpenFiles = copyOpenFiles.Checked, Keep = (int)keep.Value,
                 Repeat = (RepeatUnit)(repeat.SelectedIndex + 1), Every = (int)every.Value, StartDate = startDate.Value.Date };
@@ -586,7 +615,7 @@ namespace TiBackUp
                 return;
             }
             if (edit.DeleteSources && MessageBox.Show(this,
-                "После проверки ZIP исходные файлы будут удалены без корзины. Изменённые и заблокированные файлы будут сохранены. Продолжить?",
+                "После проверки копии исходные файлы будут удалены без корзины. Изменённые и заблокированные файлы будут сохранены. Продолжить?",
                 Text, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
             if (Job.Repeat == RepeatUnit.Legacy && Job.Enabled && edit.Enabled && Job.Days != 127 &&
                 MessageBox.Show(this, "Старое расписание по дням недели будет заменено выбранным интервалом. Продолжить?",
@@ -594,7 +623,11 @@ namespace TiBackUp
             if (edit.At == Job.At && edit.Repeat == Job.Repeat && edit.Every == Job.Every &&
                 edit.StartDate.Date == Job.StartDate.Date && edit.Enabled == Job.Enabled)
                 edit.ScheduleSince = Job.ScheduleSince;
-            try { Store.Save(edit); DialogResult = DialogResult.OK; Close(); }
+            try {
+                edit.Validate();
+                if (credentialsChanged) edit.NetworkKey = NetworkAccess.Save(credentials);
+                Store.Save(edit); DialogResult = DialogResult.OK; Close();
+            }
             catch (Exception error) { MessageBox.Show(this, error.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error); }
         }
     }

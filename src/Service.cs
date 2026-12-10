@@ -223,7 +223,7 @@ namespace TiBackUp
                     byte[] bytes = Encoding.UTF8.GetBytes(slot.Value.ToString("o", CultureInfo.InvariantCulture));
                     stream.Write(bytes, 0, bytes.Length);
                 });
-                Store.Log(job.Name + " — поставлено в очередь по расписанию на " +
+                Store.Log(job, " — поставлено в очередь по расписанию на " +
                     slot.Value.ToLocalTime().ToString("dd.MM.yyyy HH:mm", CultureInfo.InvariantCulture) + ".");
             }
             bool manual = File.Exists(Store.Marker(Store.Queue, job.Id)) && manualPending.TryAdd(job.Id, 0);
@@ -236,8 +236,12 @@ namespace TiBackUp
             try
             {
                 ShadowCopies.CleanUp();
-                foreach (RunRequest request in requests.GetConsumingEnumerable(token))
-                    Process(request, token);
+                while (!token.IsCancellationRequested)
+                {
+                    RunRequest request;
+                    if (requests.TryTake(out request, 500, token)) Process(request, token);
+                    NetworkAccess.ProcessTests(token);
+                }
             }
             catch (OperationCanceledException) { }
             finally { Store.Log("Служба остановлена."); }
@@ -277,9 +281,9 @@ namespace TiBackUp
                     : " — ручной запуск.";
                 started = true;
                 SetState(id, JobRunState.Running);
-                Store.Log(job.Name + trigger);
+                Store.Log(job, trigger);
                 string path = Backup.Run(job, token);
-                Store.Log(job.Name + " — готово: " + path);
+                Store.Log(job, " — готово: " + path);
                 SetState(id, JobRunState.Success);
             }
             catch (FileNotFoundException error)
@@ -287,7 +291,7 @@ namespace TiBackUp
                 if (started || File.Exists(Store.JobFile(id)))
                 {
                     SetState(id, JobRunState.Error);
-                    Store.Log(request.Job.Name + " — ошибка: " + error.Message);
+                    Store.Log(request.Job, " — ошибка: " + error.Message);
                 }
             }
             catch (OperationCanceledException)
@@ -299,15 +303,15 @@ namespace TiBackUp
             catch (Exception error)
             {
                 SetState(id, JobRunState.Error);
-                Store.Log(request.Job.Name + " — ошибка: " + error.Message);
+                Store.Log(request.Job, " — ошибка: " + error.Message);
             }
             finally
             {
                 if (request.Manual)
                 {
                     try { if (finish) File.Delete(Store.Marker(Store.Queue, id)); }
-                    catch (IOException error) { Store.Log(request.Job.Name + " — очередь: " + error.Message); }
-                    catch (UnauthorizedAccessException error) { Store.Log(request.Job.Name + " — очередь: " + error.Message); }
+                    catch (IOException error) { Store.Log(request.Job, " — очередь: " + error.Message); }
+                    catch (UnauthorizedAccessException error) { Store.Log(request.Job, " — очередь: " + error.Message); }
                     byte removed;
                     manualPending.TryRemove(id, out removed);
                 }

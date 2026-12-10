@@ -59,6 +59,20 @@ namespace TiBackUp
 
     internal static class ArchiveCatalog
     {
+        internal const string FolderMarker = ".tibackup-copy";
+        private const string MarkerPrefix = "TiBackUp folder copy ";
+        internal static bool IsCopyMarker(string path, string folder)
+        {
+            try
+            {
+                if ((File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0) return false;
+                string value = Store.ReadMarker(path);
+                Guid id;
+                return value.StartsWith(MarkerPrefix, StringComparison.Ordinal) &&
+                    Guid.TryParseExact(value.Substring(MarkerPrefix.Length), "N", out id);
+            }
+            catch (IOException) { return false; }
+        }
         private static string DirectoryFor(Job job)
         {
             return Path.Combine(Store.Root, "Archives", job.Id.ToString("N"));
@@ -66,8 +80,21 @@ namespace TiBackUp
 
         internal static string Publish(Job job, string folder, string pending, DateTime created)
         {
-            string filename = ArchiveNames.FileName(job, created.ToLocalTime());
-            string stem = Path.GetFileNameWithoutExtension(filename);
+            string stem = Path.GetFileNameWithoutExtension(ArchiveNames.FileName(job, created.ToLocalTime()));
+            string extension = job.Zip ? ".zip" : "";
+            string filename = stem + extension;
+            if (!job.Zip)
+            {
+                string marker = Path.Combine(pending, FolderMarker);
+                using (var stream = new FileStream(marker, FileMode.CreateNew))
+                using (var writer = new StreamWriter(stream, new UTF8Encoding(false)))
+                {
+                    writer.Write(MarkerPrefix + Guid.NewGuid().ToString("N"));
+                    writer.Flush();
+                    stream.Flush(true);
+                }
+                File.SetAttributes(marker, File.GetAttributes(marker) | FileAttributes.Hidden);
+            }
             string catalog = DirectoryFor(job);
             Directory.CreateDirectory(catalog);
             string stamp = Stamp(pending);
@@ -75,14 +102,15 @@ namespace TiBackUp
             for (int version = 1; version <= 9999; version++)
             {
                 string name = version == 1 ? filename : stem + "_" +
-                    version.ToString(CultureInfo.InvariantCulture) + ".zip";
+                    version.ToString(CultureInfo.InvariantCulture) + extension;
                 string final = Path.Combine(folder, name);
                 if (File.Exists(final) || Directory.Exists(final)) continue;
                 string record = Path.Combine(catalog, Guid.NewGuid().ToString("N") + ".txt");
                 Write(record, final, created, stamp);
                 try
                 {
-                    File.Move(pending, final);
+                    if (job.Zip) File.Move(pending, final);
+                    else Directory.Move(pending, final);
                 }
                 catch (IOException)
                 {
@@ -127,7 +155,7 @@ namespace TiBackUp
                 try { fields = Store.Lines(Store.ReadMarker(record)).ToArray(); }
                 catch (FileNotFoundException) { continue; }
                 DateTime created;
-                if (fields.Length != 3 || !fields[0].EndsWith(".zip", StringComparison.OrdinalIgnoreCase) ||
+                if (fields.Length != 3 ||
                     !String.Equals((Path.GetDirectoryName(fields[0]) ?? "").TrimEnd('\\'), folder.TrimEnd('\\'),
                         StringComparison.OrdinalIgnoreCase) ||
                     !DateTime.TryParseExact(fields[1], "o", CultureInfo.InvariantCulture,
@@ -137,20 +165,34 @@ namespace TiBackUp
             }
         }
 
-        internal static void Delete(BackupCopy copy)
+        internal static bool Delete(BackupCopy copy)
         {
             string[] fields = Store.Lines(Store.ReadMarker(copy.Record)).ToArray();
-            if (fields.Length != 3 || fields[0] != copy.Path || Stamp(copy.Path) != fields[2]) return;
-            File.Delete(copy.Path);
+            if (fields.Length != 3 || fields[0] != copy.Path || Stamp(copy.Path) != fields[2]) return false;
+            Backup.PlainPath(copy.Path);
+            if (Directory.Exists(copy.Path)) Backup.RemoveTree(copy.Path);
+            else File.Delete(copy.Path);
             File.Delete(copy.Record);
+            return true;
         }
 
         private static string Stamp(string path)
         {
             try
             {
+                FileAttributes attributes = File.GetAttributes(path);
+                if ((attributes & FileAttributes.ReparsePoint) != 0) return null;
+                if ((attributes & FileAttributes.Directory) != 0)
+                {
+                    string marker = Path.Combine(path, FolderMarker);
+                    if (!IsCopyMarker(marker, path)) return null;
+                    return "D:" + Store.ReadMarker(marker) + ":" +
+                        Directory.GetCreationTimeUtc(path).Ticks.ToString(CultureInfo.InvariantCulture) + ":" +
+                        NativePath.ArchiveIdentity(path);
+                }
+                if (!path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) &&
+                    !path.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase)) return null;
                 var info = new FileInfo(path);
-                if ((info.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0) return null;
                 long length = info.Length;
                 return String.Format(CultureInfo.InvariantCulture, "{0}:{1}:{2}:{3}", info.CreationTimeUtc.Ticks,
                     info.LastWriteTimeUtc.Ticks, length, NativePath.ArchiveIdentity(path));

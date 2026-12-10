@@ -27,6 +27,7 @@ namespace TiBackUp
         public bool CopyOpenFiles = true;
         public CompressionLevel Compression = CompressionLevel.Optimal;
         public bool DeleteSources;
+        public Guid NetworkKey;
         public int Keep = 7;
         public bool Enabled;
         // Retained for reading jobs saved by older versions.
@@ -47,11 +48,11 @@ namespace TiBackUp
                 throw new ArgumentException("Укажите хотя бы один источник.");
             foreach (string source in Store.SourceLines(Sources)) Source.Parse(source);
             Store.Absolute(Destination);
-            if (Zip) ArchiveNames.FileName(this, DateTime.Now);
+            ArchiveNames.FileName(this, DateTime.Now);
             if (!Enum.IsDefined(typeof(CompressionLevel), Compression))
                 throw new ArgumentException("Недопустимый уровень сжатия.");
-            if (DeleteSources && (!Zip || !Verify))
-                throw new ArgumentException("Удаление исходников требует ZIP и проверки архива.");
+            if (DeleteSources && !Verify)
+                throw new ArgumentException("Удаление исходников требует проверки копии.");
             if (Keep < 0 || Keep > 9999 || !ValidSchedule())
                 throw new ArgumentException("Проверьте периодичность и количество копий.");
             TimeSpan time;
@@ -221,12 +222,42 @@ namespace TiBackUp
             catch (FileNotFoundException) { return ""; }
         }
 
+        private static FileStream OpenLog()
+        {
+            for (int attempt = 0; ; attempt++)
+                try { return new FileStream(LogPath, FileMode.Append, FileAccess.Write, FileShare.Read); }
+                catch (IOException) { if (attempt >= 20) throw; Thread.Sleep(25); }
+        }
+
+        internal static void Log(Job job, string message)
+        {
+            Log("[job:" + job.Id.ToString("N") + "] " + job.Name + message);
+        }
+
+        internal static string FilterLog(string contents, Guid? id)
+        {
+            var output = new System.Text.StringBuilder();
+            foreach (string line in contents.Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                int position = line.IndexOf("  [job:", StringComparison.Ordinal);
+                Guid logged;
+                if (position >= 0 && position + 40 < line.Length && line[position + 39] == ']' &&
+                    Guid.TryParseExact(line.Substring(position + 7, 32), "N", out logged))
+                {
+                    if (!id.HasValue || logged == id.Value)
+                        output.AppendLine(line.Remove(position + 2, 39));
+                }
+                else if (!id.HasValue) output.AppendLine(line);
+            }
+            return output.ToString();
+        }
+
         internal static void Log(string message)
         {
             try
             {
                 lock (LogLock)
-                using (var stream = new FileStream(LogPath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite))
+                using (var stream = OpenLog())
                 using (var writer = new StreamWriter(stream))
                     writer.WriteLine("{0:yyyy-MM-dd HH:mm:ss zzz}  {1}", DateTimeOffset.Now,
                         message.Replace('\r', ' ').Replace('\n', ' '));
@@ -312,7 +343,13 @@ namespace TiBackUp
         internal static string Run(Job job, CancellationToken token)
         {
             job.Validate();
-            string folder = job.Zip ? Store.Absolute(job.Destination) : JobFolder(job);
+            using (NetworkAccess.Connect(job))
+                return RunConnected(job, token);
+        }
+
+        private static string RunConnected(Job job, CancellationToken token)
+        {
+            string folder = Store.Absolute(job.Destination);
             string resolvedFolder = NativePath.ResolveExistingAncestor(folder);
             var sources = Store.SourceLines(job.Sources).Select(Source.Parse).ToList();
             foreach (Source source in sources)
@@ -325,17 +362,10 @@ namespace TiBackUp
             }
             PlainPath(folder);
             Directory.CreateDirectory(folder);
-            if (!job.Zip)
-                foreach (string leftover in Directory.EnumerateFileSystemEntries(folder, ".partial-*"))
-                {
-                    if (SnapshotName.IsMatch(Path.GetFileName(leftover).Substring(".partial-".Length)))
-                        RemoveTree(leftover);
-                }
             DateTime created = DateTime.UtcNow;
             string id = Guid.NewGuid().ToString("N");
-            string name = created.ToString("yyyyMMdd'T'HHmmssfffffff'Z'", CultureInfo.InvariantCulture) + "_" + id;
-            string final = job.Zip ? null : Path.Combine(folder, name);
-            string pending = Path.Combine(folder, job.Zip ? ".tb-" + id.Substring(0, 16) + ".tmp" : ".partial-" + name);
+            string final = null;
+            string pending = Path.Combine(folder, ".tb-" + id + (job.Zip ? ".tmp" : ".partial"));
             bool ownsPending = false;
             string[] exclusions = Store.Lines(job.Exclude.Replace(';', '\n')).ToArray();
             var hashes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -363,7 +393,7 @@ namespace TiBackUp
                     using (var shadows = job.CopyOpenFiles ? new ShadowCopies() : null)
                         Fill(job, sources, exclusions, token, pending, null, hashes, shadows, captured);
                     token.ThrowIfCancellationRequested();
-                    Directory.Move(pending, final);
+                    final = ArchiveCatalog.Publish(job, folder, pending, created);
                 }
             }
             finally
@@ -381,10 +411,11 @@ namespace TiBackUp
                         !String.Equals(x.Path, final, StringComparison.OrdinalIgnoreCase)).Skip(job.Keep - 1).ToArray())
                     {
                         if (old.Record == null) RemoveTree(old.Path);
-                        else ArchiveCatalog.Delete(old);
+                        else if (!ArchiveCatalog.Delete(old)) continue;
+                        Store.Log(job, " — удалена старая копия: " + old.Path);
                     }
                 }
-                catch (Exception error) { Store.Log(job.Name + " — очистка старых копий: " + error.Message); }
+                catch (Exception error) { Store.Log(job, " — очистка старых копий: " + error.Message); }
             }
             return final;
         }
@@ -400,9 +431,12 @@ namespace TiBackUp
         private static void DeleteArchivedSources(Job job, string final, List<CapturedFile> captured,
             Dictionary<string, string> hashes, CancellationToken token)
         {
-            using (var file = new FileStream(final, FileMode.Open, FileAccess.Read, FileShare.Read))
+            using (var file = job.Zip ? new FileStream(final, FileMode.Open, FileAccess.Read, FileShare.Read) : null)
             {
-                VerifyZip(file, new Dictionary<string, string>(hashes, StringComparer.OrdinalIgnoreCase), token);
+                if (job.Zip) VerifyZip(file, new Dictionary<string, string>(hashes, StringComparer.OrdinalIgnoreCase), token);
+                else
+                    foreach (var item in captured)
+                        using (var copy = OpenVerifiedCopy(final, item.Relative, hashes[item.Relative], token)) { }
                 var unique = captured.GroupBy(x => x.Path, StringComparer.OrdinalIgnoreCase).ToArray();
                 foreach (var group in unique)
                 {
@@ -418,20 +452,34 @@ namespace TiBackUp
                     try
                     {
                         PlainPath(source.Path);
-                        NativePath.DeleteVerifiedFile(source.Path, source.Modified, stream =>
-                            Hash(stream, token) == hashes[source.Relative], token);
-                        Store.Log(job.Name + " — удалён исходник: " + source.Path);
+                        using (var copy = job.Zip ? null : OpenVerifiedCopy(final, source.Relative, hashes[source.Relative], token))
+                            NativePath.DeleteVerifiedFile(source.Path, source.Modified, stream =>
+                                Hash(stream, token) == hashes[source.Relative], token);
+                        Store.Log(job, " — удалён исходник: " + source.Path);
                     }
                     catch (OperationCanceledException) { throw; }
                     catch (Exception error)
                     {
                         failures.Add(source.Path + ": " + error.Message);
-                        Store.Log(job.Name + " — исходник сохранён: " + failures[failures.Count - 1]);
+                        Store.Log(job, " — исходник сохранён: " + failures[failures.Count - 1]);
                     }
                 }
                 if (failures.Count != 0)
-                    throw new IOException("Архив сохранён: " + final + ". Не удалено файлов: " + failures.Count + ". Подробности в журнале.");
+                    throw new IOException("Копия сохранена: " + final + ". Не удалено файлов: " + failures.Count + ". Подробности в журнале.");
             }
+        }
+
+        private static FileStream OpenVerifiedCopy(string folder, string relative, string expected, CancellationToken token)
+        {
+            string target = Path.Combine(folder, relative.Replace('/', '\\'));
+            PlainPath(target);
+            var input = new FileStream(target, FileMode.Open, FileAccess.Read, FileShare.Read);
+            try
+            {
+                if (Hash(input, token) != expected) throw new IOException("Ошибка проверки копии: " + target);
+                return input;
+            }
+            catch { input.Dispose(); throw; }
         }
 
         private static void Fill(Job job, IList<Source> sources, string[] exclusions, CancellationToken token,
@@ -504,6 +552,7 @@ namespace TiBackUp
                 if (job.Verify)
                     using (var input = File.OpenRead(target))
                         if (Hash(input, token) != expected) throw new IOException("Ошибка проверки: " + target);
+                if (captured != null) hashes.Add(relative, expected);
                 File.SetLastWriteTimeUtc(target, modified);
             }
             if (shadow == null && File.GetLastWriteTimeUtc(path) != modified)
@@ -598,12 +647,13 @@ namespace TiBackUp
             if (isFolder && Store.Within(NativePath.ResolveExistingAncestor(snapshot),
                 NativePath.ResolveExistingAncestor(destination)))
                 throw new IOException("Выберите папку восстановления за пределами выбранной копии.");
-            string output = Path.Combine(destination, "Restore-" + Guid.NewGuid().ToString("N"));
-            string pending = output + ".partial";
+            string output = Store.Absolute(destination);
+            Directory.CreateDirectory(output);
+            string pending = Path.Combine(output, ".tb-restore-" + Guid.NewGuid().ToString("N") + ".partial");
             Directory.CreateDirectory(pending);
             try
             {
-                if (isFolder) RestoreFolder(snapshot, pending);
+                if (isFolder) RestoreFolder(snapshot, pending, true);
                 else
                 {
                     using (var zip = ZipFile.OpenRead(snapshot))
@@ -624,7 +674,21 @@ namespace TiBackUp
                         }
                     }
                 }
-                Directory.Move(pending, output);
+                string[] entries = Directory.GetFileSystemEntries(pending);
+                foreach (string entry in entries)
+                {
+                    string target = Path.Combine(output, Path.GetFileName(entry));
+                    PlainPath(target);
+                    if (File.Exists(target) || Directory.Exists(target))
+                        throw new IOException("В папке восстановления уже есть: " + target + ". Выберите другую папку.");
+                }
+                foreach (string entry in entries)
+                {
+                    string target = Path.Combine(output, Path.GetFileName(entry));
+                    PlainPath(output);
+                    if (Directory.Exists(entry)) Directory.Move(entry, target);
+                    else File.Move(entry, target);
+                }
                 return output;
             }
             finally { if (Directory.Exists(pending)) RemoveTree(pending); }
@@ -641,17 +705,18 @@ namespace TiBackUp
                 "0123456789¹²³".Contains(baseName[3]));
         }
 
-        private static void RestoreFolder(string source, string output)
+        private static void RestoreFolder(string source, string output, bool root)
         {
             foreach (string entry in Directory.EnumerateFileSystemEntries(source))
             {
+                if (root && Path.GetFileName(entry) == ArchiveCatalog.FolderMarker && ArchiveCatalog.IsCopyMarker(entry, source)) continue;
                 FileAttributes attr = File.GetAttributes(entry);
                 NoLink(entry, attr);
                 string target = Path.Combine(output, Path.GetFileName(entry));
                 if ((attr & FileAttributes.Directory) != 0)
                 {
                     Directory.CreateDirectory(target);
-                    RestoreFolder(entry, target);
+                    RestoreFolder(entry, target, false);
                 }
                 else
                 {
@@ -662,7 +727,7 @@ namespace TiBackUp
             }
         }
 
-        private static void RemoveTree(string path)
+        internal static void RemoveTree(string path)
         {
             FileAttributes attr = File.GetAttributes(path);
             if ((attr & FileAttributes.Directory) != 0)

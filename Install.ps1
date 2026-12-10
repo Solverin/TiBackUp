@@ -65,6 +65,26 @@ function Copy-DataTree([string]$source,[string]$destination) {
         } else { [IO.File]::Copy($item.FullName,$dest,$false) }
     }
 }
+function Initialize-Secrets {
+    $path = Join-Path $dataDir 'Secrets'
+    $acl = New-Object System.Security.AccessControl.DirectorySecurity
+    $acl.SetAccessRuleProtection($true, $false)
+    $admins = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')
+    $acl.SetOwner($admins)
+    foreach ($sid in @($admins, (New-Object System.Security.Principal.SecurityIdentifier('S-1-5-18')))) {
+        $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sid,'FullControl','ContainerInherit,ObjectInherit','None','Allow')))
+    }
+    if (Test-Path -LiteralPath $path) {
+        Assert-PlainDirectory $path
+        Set-Acl -LiteralPath $path -AclObject $acl
+    } else { [void][IO.Directory]::CreateDirectory($path,$acl) }
+    Assert-DataAcl $path
+    foreach ($rule in (Get-Acl -LiteralPath $path).GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])) {
+        if ($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference.Value -notin @('S-1-5-32-544','S-1-5-18')) {
+            throw 'Недопустимые права доступа к сетевым учётным данным.'
+        }
+    }
+}
 function Initialize-Data {
     $legacy = Join-Path $target 'Data'
     if (Test-Path -LiteralPath $dataDir) {
@@ -89,6 +109,7 @@ function Initialize-Data {
         [void][IO.Directory]::CreateDirectory($folder)
         Assert-PlainDirectory $folder
     }
+    Initialize-Secrets
 }
 
 function Register-Product {
@@ -98,7 +119,7 @@ function Register-Product {
     $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $uninstall = '"' + $powershell + '" -NoProfile -ExecutionPolicy Bypass -File "' + $uninstallScript + '"'
     New-Item -Path $key -Force | Out-Null
-    foreach ($pair in @(@('DisplayName','TiBackUp'), @('DisplayVersion','1.4.4'), @('Publisher','TiBackUp Project'),
+    foreach ($pair in @(@('DisplayName','TiBackUp'), @('DisplayVersion','1.4.5'), @('Publisher','TiBackUp Project'),
         @('InstallLocation',$target), @('DisplayIcon',$uiExe), @('UninstallString',$uninstall))) {
         New-ItemProperty -Path $key -Name $pair[0] -Value $pair[1] -PropertyType String -Force | Out-Null
     }
@@ -171,7 +192,7 @@ try {
     if ($Prebuilt) {
         foreach ($name in 'TiBackUp.exe','TiBackUpService.exe') {
             $source = Join-Path (Join-Path $PSScriptRoot 'dist') $name
-            if ([Reflection.AssemblyName]::GetAssemblyName($source).Version.ToString() -ne '1.4.4.0') { throw 'Неверная версия EXE.' }
+            if ([Reflection.AssemblyName]::GetAssemblyName($source).Version.ToString() -ne '1.4.5.0') { throw 'Неверная версия EXE.' }
             Copy-Item -LiteralPath $source -Destination $staging
         }
     } else { & (Join-Path $PSScriptRoot 'Build.ps1') -OutputDirectory $staging }

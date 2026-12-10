@@ -128,3 +128,34 @@ foreach ($invalid in @('', '0702:00', '7:00', '07:0', '24:00', '23:60', '99:99',
     if ($tryTime.Invoke($job, $arguments)) { throw "Invalid time accepted: $invalid" }
 }
 Write-Host 'Strict schedule time tests passed.'
+
+# Verify ID-based log filtering without touching the actual system journal.
+$filter = $storeType.GetMethod('FilterLog', $flags)
+$id1 = [Guid]::NewGuid(); $id2 = [Guid]::NewGuid()
+$sample = "stamp  [job:$($id1.ToString('N'))] one" + [Environment]::NewLine + "stamp  [job:$($id2.ToString('N'))] two" + [Environment]::NewLine + "stamp  legacy"
+$nullable = [Nullable[Guid]]$id1
+$selected = $filter.Invoke($null, [object[]]@($sample.PSObject.BaseObject, $id1.PSObject.BaseObject))
+if ($selected -notmatch 'one' -or $selected -match 'two|legacy|\[job:') { throw 'Incorrect job log filter' }
+$general = $filter.Invoke($null, [object[]]@($sample.PSObject.BaseObject, $null))
+if ($general -notmatch 'one' -or $general -notmatch 'two' -or $general -notmatch 'legacy') { throw 'General journal lost records' }
+# Restore ZIP directly, with collision protection.
+$backup = $assembly.GetType('TiBackUp.Backup', $true)
+$restore = $backup.GetMethod('Restore', $flags)
+$testRoot = [IO.Path]::Combine([IO.Path]::GetTempPath(), 'tb-restore-test-' + [Guid]::NewGuid().ToString('N'))
+try {
+    $source = [IO.Directory]::CreateDirectory([IO.Path]::Combine($testRoot,'source')).FullName
+    $dest = [IO.Directory]::CreateDirectory([IO.Path]::Combine($testRoot,'dest')).FullName
+    [IO.File]::WriteAllText([IO.Path]::Combine($source,'test.txt'), 'restore test')
+    $result = $restore.Invoke($null,[object[]]@($source.PSObject.BaseObject,$dest.PSObject.BaseObject))
+    if ($result -ne $dest -or [IO.File]::ReadAllText([IO.Path]::Combine($dest,'test.txt')) -ne 'restore test') { throw 'Direct folder restore failed' }
+    $collision = $false
+    try { $null = $restore.Invoke($null,[object[]]@($source.PSObject.BaseObject,$dest.PSObject.BaseObject)) }
+    catch {
+        $cause = $_.Exception
+        while ($null -ne $cause -and -not ($cause -is [IO.IOException])) { $cause = $cause.InnerException }
+        if ($null -eq $cause) { throw }
+        $collision = $true
+    }
+    if (-not $collision -or [IO.File]::ReadAllText([IO.Path]::Combine($dest,'test.txt')) -ne 'restore test') { throw 'Restore collision protection failed' }
+} finally { Remove-Item -LiteralPath $testRoot -Recurse -Force -ErrorAction SilentlyContinue }
+Write-Host 'Job journal and direct restore tests passed.'
