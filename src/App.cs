@@ -394,8 +394,7 @@ namespace TiBackUp
     internal sealed class AboutDialog : Form
     {
         private const string GitHubUrl = "https://github.com/Solverin/TiBackUp";
-        private const string StoreUrl = "https://apps.microsoft.com/search?query=TiBackUp";
-
+        
         internal AboutDialog()
         {
             Version version = Assembly.GetExecutingAssembly().GetName().Version;
@@ -415,7 +414,7 @@ namespace TiBackUp
                 Dock = DockStyle.Fill,
                 Padding = new Padding(22),
                 ColumnCount = 1,
-                RowCount = 7
+                RowCount = 6
             };
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 52));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
@@ -448,14 +447,13 @@ namespace TiBackUp
             }, 0, 2);
 
             layout.Controls.Add(Link("GitHub — исходный код и релизы", GitHubUrl), 0, 3);
-            layout.Controls.Add(Link("Microsoft Store — найти TiBackUp", StoreUrl), 0, 4);
             layout.Controls.Add(new Label
             {
                 Text = "Издатель: TiBackUp Project",
                 Dock = DockStyle.Fill,
                 TextAlign = ContentAlignment.MiddleLeft,
                 ForeColor = SystemColors.GrayText
-            }, 0, 5);
+            }, 0, 4);
 
             var close = new Button
             {
@@ -466,7 +464,7 @@ namespace TiBackUp
             };
             var buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft };
             buttons.Controls.Add(close);
-            layout.Controls.Add(buttons, 0, 6);
+            layout.Controls.Add(buttons, 0, 5);
             Controls.Add(layout);
             AcceptButton = close;
             CancelButton = close;
