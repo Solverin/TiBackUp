@@ -72,7 +72,7 @@ namespace TiBackUp
             var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false };
             foreach (Button item in new[] { Button("Новое", () => Edit(null)), Button("Изменить", () => Edit(Selected)),
                 Button("Запустить", Queue), Button("Удалить", Delete), Button("Импорт APBackUp", Import),
-                Button("О программе", ShowAbout) })
+                Button("О программе", ShowAbout), Button("Сменить тему", UiTheme.Toggle) })
                 actions.Controls.Add(item);
             layout.Controls.Add(actions, 0, 1);
             layout.SetColumnSpan(actions, 2);
