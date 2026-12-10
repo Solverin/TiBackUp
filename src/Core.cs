@@ -25,6 +25,8 @@ namespace TiBackUp
         public bool Zip = true;
         public bool Verify = true;
         public bool CopyOpenFiles = true;
+        public CompressionLevel Compression = CompressionLevel.Optimal;
+        public bool DeleteSources;
         public int Keep = 7;
         public bool Enabled;
         // Retained for reading jobs saved by older versions.
@@ -46,6 +48,10 @@ namespace TiBackUp
             foreach (string source in Store.SourceLines(Sources)) Source.Parse(source);
             Store.Absolute(Destination);
             if (Zip) ArchiveNames.FileName(this, DateTime.Now);
+            if (!Enum.IsDefined(typeof(CompressionLevel), Compression))
+                throw new ArgumentException("Недопустимый уровень сжатия.");
+            if (DeleteSources && (!Zip || !Verify))
+                throw new ArgumentException("Удаление исходников требует ZIP и проверки архива.");
             if (Keep < 0 || Keep > 9999 || !ValidSchedule())
                 throw new ArgumentException("Проверьте периодичность и количество копий.");
             TimeSpan time;
@@ -325,6 +331,7 @@ namespace TiBackUp
             bool ownsPending = false;
             string[] exclusions = Store.Lines(job.Exclude.Replace(';', '\n')).ToArray();
             var hashes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var captured = job.DeleteSources ? new List<CapturedFile>() : null;
             try
             {
                 if (job.Zip)
@@ -334,10 +341,10 @@ namespace TiBackUp
                         ownsPending = true;
                         using (var archive = new ZipArchive(file, ZipArchiveMode.Create, true))
                         using (var shadows = job.CopyOpenFiles ? new ShadowCopies() : null)
-                            Fill(job, sources, exclusions, token, pending, archive, hashes, shadows);
+                            Fill(job, sources, exclusions, token, pending, archive, hashes, shadows, captured);
                         file.Flush(true);
                     }
-                    if (job.Verify) VerifyZip(pending, hashes, token);
+                    if (job.Verify) VerifyZip(pending, new Dictionary<string, string>(hashes, StringComparer.OrdinalIgnoreCase), token);
                     token.ThrowIfCancellationRequested();
                     final = ArchiveCatalog.Publish(job, folder, pending, created);
                 }
@@ -346,7 +353,7 @@ namespace TiBackUp
                     Directory.CreateDirectory(pending);
                     ownsPending = true;
                     using (var shadows = job.CopyOpenFiles ? new ShadowCopies() : null)
-                        Fill(job, sources, exclusions, token, pending, null, hashes, shadows);
+                        Fill(job, sources, exclusions, token, pending, null, hashes, shadows, captured);
                     token.ThrowIfCancellationRequested();
                     Directory.Move(pending, final);
                 }
@@ -355,6 +362,8 @@ namespace TiBackUp
             {
                 if (ownsPending && (File.Exists(pending) || Directory.Exists(pending))) RemoveTree(pending);
             }
+            if (captured != null)
+                DeleteArchivedSources(job, final, captured, hashes, token);
             if (job.Keep > 0)
             {
                 try
@@ -372,8 +381,53 @@ namespace TiBackUp
             return final;
         }
 
+        private sealed class CapturedFile
+        {
+            internal string Path, Relative;
+            internal DateTime Modified;
+        }
+
+        // Hold the final archive open against modification/deletion during cleanup.
+        // Delete only the exact live file handle whose content matches the verified archive.
+        private static void DeleteArchivedSources(Job job, string final, List<CapturedFile> captured,
+            Dictionary<string, string> hashes, CancellationToken token)
+        {
+            using (var file = new FileStream(final, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                VerifyZip(file, new Dictionary<string, string>(hashes, StringComparer.OrdinalIgnoreCase), token);
+                var unique = captured.GroupBy(x => x.Path, StringComparer.OrdinalIgnoreCase).ToArray();
+                foreach (var group in unique)
+                {
+                    CapturedFile first = group.First();
+                    if (group.Any(x => x.Modified != first.Modified || hashes[x.Relative] != hashes[first.Relative]))
+                        throw new IOException("Исходник изменился между копированиями: " + first.Path);
+                }
+                var failures = new List<string>();
+                foreach (var group in unique)
+                {
+                    token.ThrowIfCancellationRequested();
+                    CapturedFile source = group.First();
+                    try
+                    {
+                        PlainPath(source.Path);
+                        NativePath.DeleteVerifiedFile(source.Path, source.Modified, stream =>
+                            Hash(stream, token) == hashes[source.Relative], token);
+                        Store.Log(job.Name + " — удалён исходник: " + source.Path);
+                    }
+                    catch (OperationCanceledException) { throw; }
+                    catch (Exception error)
+                    {
+                        failures.Add(source.Path + ": " + error.Message);
+                        Store.Log(job.Name + " — исходник сохранён: " + failures[failures.Count - 1]);
+                    }
+                }
+                if (failures.Count != 0)
+                    throw new IOException("Архив сохранён: " + final + ". Не удалено файлов: " + failures.Count + ". Подробности в журнале.");
+            }
+        }
+
         private static void Fill(Job job, IList<Source> sources, string[] exclusions, CancellationToken token,
-            string pending, ZipArchive archive, Dictionary<string, string> hashes, ShadowCopies shadows)
+            string pending, ZipArchive archive, Dictionary<string, string> hashes, ShadowCopies shadows, List<CapturedFile> captured)
         {
             for (int i = 0; i < sources.Count; i++)
             {
@@ -386,7 +440,7 @@ namespace TiBackUp
                     (String.IsNullOrEmpty(leaf) || leaf.EndsWith(":") ? "disk" : leaf);
                 bool directory = (attr & FileAttributes.Directory) != 0;
                 int matched = Add(source.Base, shadow, directory ? label : label + "/" + leaf, attr, source.Mask, job,
-                    exclusions, token, pending, archive, hashes, true);
+                    exclusions, token, pending, archive, hashes, true, captured);
                 if (source.Mask != null && matched == 0)
                     throw new IOException("Не найдено файлов по маске: " + source.Base + source.Mask);
             }
@@ -394,7 +448,7 @@ namespace TiBackUp
 
         private static int Add(string path, string shadow, string relative, FileAttributes attr, string mask, Job job,
             string[] exclusions, CancellationToken token, string pending, ZipArchive archive,
-            Dictionary<string, string> hashes, bool root)
+            Dictionary<string, string> hashes, bool root, List<CapturedFile> captured)
         {
             token.ThrowIfCancellationRequested();
             string leaf = Path.GetFileName(path.TrimEnd('\\'));
@@ -415,7 +469,7 @@ namespace TiBackUp
                     FileAttributes childAttributes = shadowChild == null ? File.GetAttributes(child) :
                         ShadowFile.Attributes(shadowChild);
                     matched += Add(child, shadowChild, relative + "/" + name, childAttributes,
-                        mask, job, exclusions, token, pending, archive, hashes, false);
+                        mask, job, exclusions, token, pending, archive, hashes, false, captured);
                 }
                 return matched;
             }
@@ -424,7 +478,7 @@ namespace TiBackUp
             string target = Path.Combine(pending, relative.Replace('/', '\\'));
             if (archive != null)
             {
-                var entry = archive.CreateEntry(relative, CompressionLevel.Optimal);
+                var entry = archive.CreateEntry(relative, job.Compression);
                 DateTime local = modified.ToLocalTime();
                 if (local.Year >= 1980 && local.Year <= 2107) entry.LastWriteTime = new DateTimeOffset(local);
                 using (Stream output = entry.Open())
@@ -446,6 +500,8 @@ namespace TiBackUp
             }
             if (shadow == null && File.GetLastWriteTimeUtc(path) != modified)
                 throw new IOException("Исходный файл изменился при копировании: " + path);
+            if (captured != null)
+                captured.Add(new CapturedFile { Path = path, Relative = relative, Modified = modified });
             return 1;
         }
 
@@ -507,7 +563,12 @@ namespace TiBackUp
 
         private static void VerifyZip(string path, Dictionary<string, string> hashes, CancellationToken token)
         {
-            using (var zip = ZipFile.OpenRead(path))
+            using (var stream = File.OpenRead(path)) VerifyZip(stream, hashes, token);
+        }
+
+        private static void VerifyZip(Stream stream, Dictionary<string, string> hashes, CancellationToken token)
+        {
+            using (var zip = new ZipArchive(stream, ZipArchiveMode.Read, true))
             {
                 foreach (ZipArchiveEntry entry in zip.Entries.Where(e => !e.FullName.EndsWith("/")))
                     using (Stream input = entry.Open())

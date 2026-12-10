@@ -37,6 +37,47 @@ namespace TiBackUp
             return CreateFile(path, 0, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);
         }
 
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool SetFileInformationByHandle(SafeFileHandle handle, int informationClass,
+            ref byte information, uint size);
+
+        internal static void DeleteVerifiedFile(string path, DateTime modified, Func<Stream, bool> matches,
+            CancellationToken token)
+        {
+            // Read + DELETE, share read only, do not follow a final-component reparse point.
+            using (SafeFileHandle handle = CreateFile(path, 0x80010000u, 1, IntPtr.Zero, 3, 0x00200000, IntPtr.Zero))
+            {
+                if (handle.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+                FileInformation info;
+                if (!GetFileInformationByHandle(handle, out info))
+                    throw new Win32Exception(Marshal.GetLastWin32Error());
+                if ((info.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint | FileAttributes.ReadOnly)) != 0 ||
+                    info.Links != 1)
+                    throw new IOException("Защищённый файл, ссылка или файл только для чтения.");
+                long ticks = ((long)(uint)info.Written.dwHighDateTime << 32) | (uint)info.Written.dwLowDateTime;
+                if (DateTime.FromFileTimeUtc(ticks) != modified)
+                    throw new IOException("Время изменения исходника отличается от копии.");
+                var actual = new StringBuilder(32768);
+                uint length = GetFinalPathNameByHandle(handle, actual, (uint)actual.Capacity, 0);
+                if (length == 0 || length >= actual.Capacity)
+                    throw new IOException("Не удалось проверить действительный путь.");
+                string resolved = actual.ToString();
+                if (resolved.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) resolved = @"\\" + resolved.Substring(8);
+                else if (resolved.StartsWith(@"\\?\", StringComparison.OrdinalIgnoreCase)) resolved = resolved.Substring(4);
+                if (!String.Equals(resolved, path, StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("Действительный путь отличается от исходного.");
+                using (var stream = new FileStream(handle, FileAccess.Read))
+                {
+                    if (!matches(stream)) throw new IOException("Содержимое исходника изменилось после копирования.");
+                    token.ThrowIfCancellationRequested();
+                    byte delete = 1;
+                    if (!SetFileInformationByHandle(handle, 4, ref delete, 1))
+                        throw new Win32Exception(Marshal.GetLastWin32Error());
+                }
+            }
+        }
+
         internal static FileAttributes ShareAttributes(string path)
         {
             using (SafeFileHandle handle = Open(path))

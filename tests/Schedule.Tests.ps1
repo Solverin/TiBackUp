@@ -66,11 +66,35 @@ $readState = $storeType.GetMethod('ReadJobState', $flags)
 $writeState = $storeType.GetMethod('WriteJobState', $flags)
 $statePath = Join-Path ([IO.Path]::GetTempPath()) ([Guid]::NewGuid().ToString('N') + '.status')
 try {
-    if ($readState.Invoke($null, [object[]]@($statePath)).ToString() -ne 'None') { throw 'Missing status must be None' }
+    if ($readState.Invoke($null, [object[]]@(([string]$statePath).PSObject.BaseObject)).ToString() -ne 'None') { throw 'Missing status must be None' }
     foreach ($name in @('Running','Success','Error')) {
         $state = [Enum]::Parse($stateType, $name)
-        $writeState.Invoke($null, [object[]]@($statePath, $state))
-        if ($readState.Invoke($null, [object[]]@($statePath)).ToString() -ne $name) { throw "Status roundtrip failed: $name" }
+        $writeState.Invoke($null, [object[]]@(([string]$statePath).PSObject.BaseObject, $state.PSObject.BaseObject))
+        if ($readState.Invoke($null, [object[]]@(([string]$statePath).PSObject.BaseObject)).ToString() -ne $name) { throw "Status roundtrip failed: $name" }
     }
 } finally { Remove-Item -LiteralPath $statePath -Force -ErrorAction SilentlyContinue }
 Write-Host 'Job default and status tests passed.'
+
+if ($newJob.DeleteSources) { throw 'Source deletion must be opt-in' }
+if ($newJob.Compression.ToString() -ne 'Optimal') { throw 'Default compression must remain Optimal' }
+$reader = New-Object System.IO.StringReader -ArgumentList '<Job><Compression>Fastest</Compression><DeleteSources>true</DeleteSources></Job>'
+try { $savedJob = $serializer.Deserialize($reader) } finally { $reader.Dispose() }
+if (-not $savedJob.DeleteSources -or $savedJob.Compression.ToString() -ne 'Fastest') { throw 'Archive settings were not deserialized' }
+# Exercise the exact-handle deletion guard only on temporary test files.
+$native = $assembly.GetType('TiBackUp.NativePath', $true)
+$deleteFile = $native.GetMethod('DeleteVerifiedFile', $flags)
+$testPath = [IO.Path]::Combine([IO.Path]::GetTempPath(), [Guid]::NewGuid().ToString('N') + '.txt')
+$cancel = [Threading.CancellationToken]::None
+try {
+    [IO.File]::WriteAllText($testPath, 'backup test')
+    $modified = [IO.File]::GetLastWriteTimeUtc($testPath)
+    $reject = [Func[IO.Stream,bool]] { param($stream) return $false }
+    $accept = [Func[IO.Stream,bool]] { param($stream) return $true }
+    $failed = $false
+    try { $deleteFile.Invoke($null, [object[]]@($testPath.PSObject.BaseObject, $modified.PSObject.BaseObject, $reject.PSObject.BaseObject, $cancel.PSObject.BaseObject)) }
+    catch [Reflection.TargetInvocationException] { $failed = $true }
+    if (-not $failed -or -not [IO.File]::Exists($testPath)) { throw 'Unverified source was deleted' }
+    $deleteFile.Invoke($null, [object[]]@($testPath.PSObject.BaseObject, $modified.PSObject.BaseObject, $accept.PSObject.BaseObject, $cancel.PSObject.BaseObject))
+    if ([IO.File]::Exists($testPath)) { throw 'Verified source was not deleted' }
+} finally { Remove-Item -LiteralPath $testPath -Force -ErrorAction SilentlyContinue }
+Write-Host 'Archive options and source deletion guard tests passed.'

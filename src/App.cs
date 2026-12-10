@@ -382,6 +382,8 @@ namespace TiBackUp
         private readonly CheckBox verify = new CheckBox { Text = "Проверять записанные файлы", AutoSize = true };
         private readonly CheckBox recursive = new CheckBox { Text = "Включать подпапки", AutoSize = true };
         private readonly CheckBox copyOpenFiles = new CheckBox { Text = "Архивировать открытые файлы", AutoSize = true };
+        private readonly ComboBox compression = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 220 };
+        private readonly CheckBox deleteSources = new CheckBox { Text = "Удалять исходные файлы после проверки ZIP", AutoSize = true };
         private readonly NumericUpDown every = new NumericUpDown { Minimum = 1, Maximum = 999, Width = 70 };
         private readonly ComboBox repeat = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 150 };
         private readonly DateTimePicker startDate = new DateTimePicker { Format = DateTimePickerFormat.Short, Width = 125 };
@@ -394,12 +396,12 @@ namespace TiBackUp
             StartPosition = FormStartPosition.CenterParent;
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
-            ClientSize = new Size(820, 650);
+            ClientSize = new Size(820, 730);
             AutoScaleMode = AutoScaleMode.Font;
             var form = new TableLayoutPanel { Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(12), ColumnCount = 2 };
             form.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 175));
             form.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            foreach (int size in new[] { 38, 132, 42, 38, 62, 40, 40, 40, 42, 44, 40, 46 })
+            foreach (int size in new[] { 38, 132, 42, 38, 62, 40, 40, 40, 42, 44, 40, 40, 40, 46 })
                 form.RowStyles.Add(new RowStyle(SizeType.Absolute, size));
             Row(form, 0, "Название", name);
             var sourceButtons = new FlowLayoutPanel { Dock = DockStyle.Fill };
@@ -468,7 +470,12 @@ namespace TiBackUp
             var save = new Button { Text = "Сохранить", AutoSize = true };
             var cancel = new Button { Text = "Отмена", AutoSize = true, DialogResult = DialogResult.Cancel };
             save.Click += delegate { SaveJob(); };
-            Row(form, 11, "", Flow(save, cancel));
+            compression.Items.AddRange(new object[] { "Без сжатия", "Быстрое", "Оптимальное" });
+            compression.SelectedIndex = job.Compression == System.IO.Compression.CompressionLevel.NoCompression ? 0 :
+                job.Compression == System.IO.Compression.CompressionLevel.Fastest ? 1 : 2;
+            Row(form, 11, "Качество сжатия", Flow(compression));
+            Row(form, 12, "", Flow(deleteSources));
+            Row(form, 13, "", Flow(save, cancel));
             CancelButton = cancel;
             Controls.Add(form);
             name.Text = job.Name;
@@ -482,8 +489,18 @@ namespace TiBackUp
             every.Enabled = repeat.Enabled = startDate.Enabled = at.Enabled = enable.Checked;
             zip.Checked = job.Zip;
             maskPanel.Enabled = job.Zip;
-            zip.CheckedChanged += delegate { maskPanel.Enabled = zip.Checked; };
-            verify.Checked = job.Verify;
+            compression.Enabled = deleteSources.Enabled = job.Zip;
+            deleteSources.Checked = job.Zip && job.DeleteSources;
+            verify.Checked = job.Verify || deleteSources.Checked;
+            verify.Enabled = !deleteSources.Checked;
+            zip.CheckedChanged += delegate {
+                maskPanel.Enabled = compression.Enabled = deleteSources.Enabled = zip.Checked;
+                if (!zip.Checked) deleteSources.Checked = false;
+            };
+            deleteSources.CheckedChanged += delegate {
+                if (deleteSources.Checked) verify.Checked = true;
+                verify.Enabled = !deleteSources.Checked;
+            };
             recursive.Checked = job.Recursive;
             copyOpenFiles.Checked = job.CopyOpenFiles;
         }
@@ -548,9 +565,16 @@ namespace TiBackUp
                 Sources = String.Join(Environment.NewLine, sources.Items.Cast<string>()),
                 Destination = destination.Text.Trim(), Exclude = exclude.Text, At = at.Text.Trim(),
                 ArchiveMask = archiveMask.Text.Trim(),
+                Compression = compression.SelectedIndex == 0 ? System.IO.Compression.CompressionLevel.NoCompression :
+                    compression.SelectedIndex == 1 ? System.IO.Compression.CompressionLevel.Fastest :
+                    System.IO.Compression.CompressionLevel.Optimal,
+                DeleteSources = zip.Checked && deleteSources.Checked,
                 Enabled = enable.Checked, Zip = zip.Checked, Verify = verify.Checked,
                 Recursive = recursive.Checked, CopyOpenFiles = copyOpenFiles.Checked, Keep = (int)keep.Value,
                 Repeat = (RepeatUnit)(repeat.SelectedIndex + 1), Every = (int)every.Value, StartDate = startDate.Value.Date };
+            if (edit.DeleteSources && MessageBox.Show(this,
+                "После проверки ZIP исходные файлы будут удалены без корзины. Изменённые и заблокированные файлы будут сохранены. Продолжить?",
+                Text, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
             if (Job.Repeat == RepeatUnit.Legacy && Job.Enabled && edit.Enabled && Job.Days != 127 &&
                 MessageBox.Show(this, "Старое расписание по дням недели будет заменено выбранным интервалом. Продолжить?",
                     Text, MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
