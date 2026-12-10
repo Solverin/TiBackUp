@@ -109,3 +109,22 @@ try {
     if ([IO.File]::Exists($testPath)) { throw 'Verified source was not deleted' }
 } finally { Remove-Item -LiteralPath $testPath -Force -ErrorAction SilentlyContinue }
 Write-Host 'Archive options and source deletion guard tests passed.'
+
+# Test strict time parsing through the real scheduler, including boundary values.
+$job.Enabled = $true
+$job.Repeat = [Enum]::Parse($unit, 'Days')
+$job.Every = 1
+$job.StartDate = [datetime]'2026-01-01'
+$job.ScheduleSince = [datetime]::SpecifyKind([datetime]'2025-12-01', [DateTimeKind]::Utc)
+foreach ($valid in @('00:00','07:59','08:00','23:59')) {
+    $job.At = $valid
+    $clock = [datetime]::SpecifyKind([datetime]::ParseExact("2026-01-05 ${valid}:20", 'yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture), [DateTimeKind]::Local)
+    if ($null -eq $due.Invoke($job, [object[]]@($clock, [datetime]::MinValue))) { throw "Valid time rejected: $valid" }
+}
+$tryTime = $type.GetMethod('TryTime', [Reflection.BindingFlags]'Instance,NonPublic')
+foreach ($invalid in @('', '0702:00', '7:00', '07:0', '24:00', '23:60', '99:99', '07.00', '07:00:00', ' 07:00', '07:00 ')) {
+    $job.At = $invalid
+    $arguments = [object[]]@([TimeSpan]::Zero)
+    if ($tryTime.Invoke($job, $arguments)) { throw "Invalid time accepted: $invalid" }
+}
+Write-Host 'Strict schedule time tests passed.'

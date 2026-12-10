@@ -49,7 +49,7 @@ namespace TiBackUp
 
         internal Dashboard()
         {
-            Text = "TiBackUp 1.4.3";
+            Text = "TiBackUp 1.4.4";
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             Font = new Font("Segoe UI", 10);
             ClientSize = new Size(960, 610);
@@ -375,7 +375,10 @@ namespace TiBackUp
         private readonly TextBox destination = new TextBox();
         private readonly TextBox exclude = new TextBox();
         private readonly TextBox archiveMask = new TextBox { MaxLength = 128 };
-        private readonly TextBox at = new TextBox { Width = 62 };
+        private readonly MaskedTextBox at = new MaskedTextBox("00:00") {
+            Width = 76, Culture = System.Globalization.CultureInfo.InvariantCulture,
+            TextMaskFormat = MaskFormat.IncludeLiterals, AsciiOnly = true,
+            InsertKeyMode = InsertKeyMode.Overwrite, ResetOnSpace = false, BeepOnError = true };
         private readonly NumericUpDown keep = new NumericUpDown { Minimum = 0, Maximum = 9999, Width = 80 };
         private readonly CheckBox enable = new CheckBox { Text = "Запускать по расписанию", AutoSize = true };
         private readonly CheckBox zip = new CheckBox { Text = "ZIP / ZIP64", AutoSize = true };
@@ -466,7 +469,7 @@ namespace TiBackUp
             startDate.Value = anchor < startDate.MinDate ? startDate.MinDate : anchor > startDate.MaxDate ? startDate.MaxDate : anchor;
             Row(form, 9, "Повторять каждые", Flow(every, repeat));
             Row(form, 10, "Дата начала", Flow(startDate));
-            enable.CheckedChanged += delegate { every.Enabled = repeat.Enabled = startDate.Enabled = at.Enabled = enable.Checked; };
+            enable.CheckedChanged += delegate { every.Enabled = repeat.Enabled = startDate.Enabled = enable.Checked; };
             var save = new Button { Text = "Сохранить", AutoSize = true };
             var cancel = new Button { Text = "Отмена", AutoSize = true, DialogResult = DialogResult.Cancel };
             save.Click += delegate { SaveJob(); };
@@ -484,9 +487,11 @@ namespace TiBackUp
             exclude.Text = job.Exclude;
             archiveMask.Text = String.IsNullOrWhiteSpace(job.ArchiveMask) ? ArchiveNames.DefaultMask : job.ArchiveMask;
             keep.Value = job.Keep;
-            at.Text = job.At;
+            TimeSpan savedTime;
+            at.Text = job.TryTime(out savedTime) ? job.At : "";
+            at.Enter += delegate { at.SelectAll(); };
             enable.Checked = job.Enabled;
-            every.Enabled = repeat.Enabled = startDate.Enabled = at.Enabled = enable.Checked;
+            every.Enabled = repeat.Enabled = startDate.Enabled = enable.Checked;
             zip.Checked = job.Zip;
             maskPanel.Enabled = job.Zip;
             compression.Enabled = deleteSources.Enabled = job.Zip;
@@ -572,6 +577,14 @@ namespace TiBackUp
                 Enabled = enable.Checked, Zip = zip.Checked, Verify = verify.Checked,
                 Recursive = recursive.Checked, CopyOpenFiles = copyOpenFiles.Checked, Keep = (int)keep.Value,
                 Repeat = (RepeatUnit)(repeat.SelectedIndex + 1), Every = (int)every.Value, StartDate = startDate.Value.Date };
+            TimeSpan enteredTime;
+            if (!at.MaskCompleted || !edit.TryTime(out enteredTime))
+            {
+                MessageBox.Show(this, "Введите время от 00:00 до 23:59 в формате ЧЧ:ММ.",
+                    Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                at.Focus(); at.SelectAll();
+                return;
+            }
             if (edit.DeleteSources && MessageBox.Show(this,
                 "После проверки ZIP исходные файлы будут удалены без корзины. Изменённые и заблокированные файлы будут сохранены. Продолжить?",
                 Text, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;

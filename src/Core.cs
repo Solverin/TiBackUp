@@ -61,7 +61,15 @@ namespace TiBackUp
 
         internal bool TryTime(out TimeSpan value)
         {
-            return TimeSpan.TryParseExact(At, @"hh\:mm", CultureInfo.InvariantCulture, out value);
+            value = TimeSpan.Zero;
+            if (At == null || At.Length != 5 || At[2] != ':' ||
+                At[0] < '0' || At[0] > '9' || At[1] < '0' || At[1] > '9' ||
+                At[3] < '0' || At[3] > '9' || At[4] < '0' || At[4] > '9') return false;
+            int hours = (At[0] - '0') * 10 + At[1] - '0';
+            int minutes = (At[3] - '0') * 10 + At[4] - '0';
+            if (hours > 23 || minutes > 59) return false;
+            value = new TimeSpan(hours, minutes, 0);
+            return true;
         }
 
         private bool ValidSchedule()
