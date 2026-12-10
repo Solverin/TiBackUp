@@ -122,6 +122,7 @@ namespace TiBackUp
             RefreshJobStates();
             RefreshLog();
             timer.Start();
+            UiTheme.Apply(this);
         }
 
         private void ShowAbout()
@@ -465,6 +466,7 @@ namespace TiBackUp
             buttons.Controls.Add(close);
             layout.Controls.Add(buttons, 0, 5);
             Controls.Add(layout);
+            UiTheme.Apply(this);
             AcceptButton = close;
             CancelButton = close;
         }
@@ -617,6 +619,7 @@ namespace TiBackUp
             Row(form, 13, "", Flow(save, cancel, network));
             CancelButton = cancel;
             Controls.Add(form);
+            UiTheme.Apply(this);
             name.Text = job.Name;
             Append(Store.SourceLines(job.Sources));
             destination.Text = job.Destination;
