@@ -50,7 +50,7 @@ namespace TiBackUp
 
         internal Dashboard()
         {
-            Text = "TiBackUp 1.4.5";
+            Text = "TiBackUp 1.4.6";
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             Font = new Font("Segoe UI", 10);
             ClientSize = new Size(960, 610);
@@ -87,7 +87,6 @@ namespace TiBackUp
             var recoveryActions = new FlowLayoutPanel { Dock = DockStyle.Fill };
             recoveryActions.Controls.Add(Button("Обновить", () => RefreshCopies(true)));
             recoveryActions.Controls.Add(Button("Восстановить копию", RestoreSelected));
-            recoveryActions.Controls.Add(Button("Открыть ZIP…", RestoreArchive));
             recoveryPanel.Controls.Add(recoveryActions, 0, 0);
             recoveryPanel.Controls.Add(copies, 0, 1);
             recovery.Controls.Add(recoveryPanel);
@@ -351,12 +350,6 @@ namespace TiBackUp
         {
             var snapshot = copies.SelectedItem as BackupCopy;
             if (snapshot != null) Restore(snapshot.Path, Selected);
-        }
-
-        private void RestoreArchive()
-        {
-            using (var dialog = new OpenFileDialog { Filter = "ZIP (*.zip)|*.zip" })
-                if (dialog.ShowDialog(this) == DialogResult.OK) Restore(dialog.FileName, null);
         }
 
         private async void Restore(string path, Job job)
