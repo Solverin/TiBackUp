@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.Reflection;
 using System.Drawing;
 using System.IO;
 using System.Linq;
@@ -50,7 +52,7 @@ namespace TiBackUp
 
         internal Dashboard()
         {
-            Text = "TiBackUp 1.4.6";
+            Text = "TiBackUp " + Assembly.GetExecutingAssembly().GetName().Version.ToString(3);
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             Font = new Font("Segoe UI", 10);
             ClientSize = new Size(960, 610);
@@ -69,7 +71,8 @@ namespace TiBackUp
             layout.SetColumnSpan(title, 2);
             var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false };
             foreach (Button item in new[] { Button("Новое", () => Edit(null)), Button("Изменить", () => Edit(Selected)),
-                Button("Запустить", Queue), Button("Удалить", Delete), Button("Импорт APBackUp", Import) })
+                Button("Запустить", Queue), Button("Удалить", Delete), Button("Импорт APBackUp", Import),
+                Button("О программе", ShowAbout) })
                 actions.Controls.Add(item);
             layout.Controls.Add(actions, 0, 1);
             layout.SetColumnSpan(actions, 2);
@@ -119,6 +122,12 @@ namespace TiBackUp
             RefreshJobStates();
             RefreshLog();
             timer.Start();
+        }
+
+        private void ShowAbout()
+        {
+            using (var dialog = new AboutDialog())
+                dialog.ShowDialog(this);
         }
 
         private void DrawJob(object sender, DrawItemEventArgs e)
@@ -379,6 +388,109 @@ namespace TiBackUp
                 if (!IsDisposed) Error(error);
             }
             finally { if (!IsDisposed) Enabled = true; }
+        }
+    }
+
+    internal sealed class AboutDialog : Form
+    {
+        private const string GitHubUrl = "https://github.com/Solverin/TiBackUp";
+        
+        internal AboutDialog()
+        {
+            Version version = Assembly.GetExecutingAssembly().GetName().Version;
+            Text = "О программе TiBackUp";
+            Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+            Font = new Font("Segoe UI", 10);
+            ClientSize = new Size(480, 300);
+            MinimumSize = new Size(480, 300);
+            MaximumSize = new Size(480, 300);
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false;
+            MinimizeBox = false;
+            StartPosition = FormStartPosition.CenterParent;
+
+            var layout = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                Padding = new Padding(22),
+                ColumnCount = 1,
+                RowCount = 6
+            };
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 52));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
+
+            var heading = new Label
+            {
+                Text = "TiBackUp",
+                Dock = DockStyle.Fill,
+                Font = new Font("Segoe UI Semibold", 22),
+                ForeColor = Color.FromArgb(24, 55, 75),
+                TextAlign = ContentAlignment.MiddleLeft
+            };
+            layout.Controls.Add(heading, 0, 0);
+            layout.Controls.Add(new Label
+            {
+                Text = "Версия " + version.ToString(4),
+                Dock = DockStyle.Fill,
+                TextAlign = ContentAlignment.MiddleLeft
+            }, 0, 1);
+            layout.Controls.Add(new Label
+            {
+                Text = "Программа для резервного копирования и восстановления данных Windows. Поддерживает работу фоновой службы до входа пользователя.",
+                Dock = DockStyle.Fill,
+                AutoSize = false
+            }, 0, 2);
+
+            layout.Controls.Add(Link("GitHub — исходный код и релизы", GitHubUrl), 0, 3);
+            layout.Controls.Add(new Label
+            {
+                Text = "Издатель: TiBackUp Project",
+                Dock = DockStyle.Fill,
+                TextAlign = ContentAlignment.MiddleLeft,
+                ForeColor = SystemColors.GrayText
+            }, 0, 4);
+
+            var close = new Button
+            {
+                Text = "Закрыть",
+                AutoSize = true,
+                DialogResult = DialogResult.OK,
+                Anchor = AnchorStyles.Right
+            };
+            var buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft };
+            buttons.Controls.Add(close);
+            layout.Controls.Add(buttons, 0, 5);
+            Controls.Add(layout);
+            AcceptButton = close;
+            CancelButton = close;
+        }
+
+        private static LinkLabel Link(string caption, string address)
+        {
+            var link = new LinkLabel
+            {
+                Text = caption,
+                Dock = DockStyle.Fill,
+                TextAlign = ContentAlignment.MiddleLeft,
+                AutoSize = false
+            };
+            link.LinkClicked += delegate
+            {
+                try
+                {
+                    Process.Start(new ProcessStartInfo(address) { UseShellExecute = true });
+                }
+                catch (Exception error)
+                {
+                    MessageBox.Show("Не удалось открыть ссылку: " + error.Message,
+                        "TiBackUp", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+            };
+            return link;
         }
     }
 
