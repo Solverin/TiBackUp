@@ -10,12 +10,19 @@ using System.Text;
 using System.Threading;
 using System.Xml.Serialization;
 using Microsoft.Win32.SafeHandles;
+#if !SERVICE
+using System.Drawing;
+using System.Windows.Forms;
+#endif
 
 namespace TiBackUp
 {
+    public enum NetworkRole { Any, Source, Destination }
+
     public sealed class NetworkCredentialRecord
     {
         public string Share = "", User = "", Password = "";
+        public NetworkRole Role;
     }
 
     public sealed class NetworkAccess : IDisposable
@@ -23,9 +30,15 @@ namespace TiBackUp
         private static readonly string Secrets = Path.Combine(Store.Root, "Secrets");
         private static readonly XmlSerializer Serializer = new XmlSerializer(typeof(List<NetworkCredentialRecord>));
         private static readonly byte[] Entropy = Encoding.UTF8.GetBytes("TiBackUp network credentials v1");
-        private readonly List<string> connected = new List<string>();
-        private WindowsImpersonationContext context;
-        private WindowsIdentity identity;
+        private readonly List<NetworkCredentialRecord> records;
+        private readonly Dictionary<NetworkCredentialRecord, Connection> connections =
+            new Dictionary<NetworkCredentialRecord, Connection>();
+
+        private NetworkAccess(List<NetworkCredentialRecord> records)
+        {
+            Validate(records);
+            this.records = records;
+        }
 
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
         private struct NetResource
@@ -86,64 +99,78 @@ namespace TiBackUp
             {
                 string share = ShareFor(record.Share);
                 if (share == null || !String.Equals(share, record.Share, StringComparison.OrdinalIgnoreCase) ||
-                    String.IsNullOrWhiteSpace(record.User) || !shares.Add(share))
-                    throw new ArgumentException("Укажите уникальные сетевые ресурсы и имена пользователей.");
+                    String.IsNullOrWhiteSpace(record.User) || !Enum.IsDefined(typeof(NetworkRole), record.Role) ||
+                    !shares.Add(record.Role + ":" + share))
+                    throw new ArgumentException("Проверьте сетевые ресурсы и имена пользователей.");
             }
-            foreach (var server in records.GroupBy(x => x.Share.Split('\\')[2], StringComparer.OrdinalIgnoreCase))
-                if (server.Any(x => !String.Equals(x.User, server.First().User, StringComparison.OrdinalIgnoreCase) ||
-                    x.Password != server.First().Password))
-                    throw new ArgumentException("Для одного SMB-сервера используйте одинаковые учётные данные.");
         }
 
-        internal static NetworkAccess Connect(Job job)
+        internal static NetworkAccess Open(Job job)
         {
-            if (job == null) return new NetworkAccess();
-            var records = Load(job.NetworkKey);
-            return Connect(records, Store.SourceLines(job.Sources).Select(x => Source.Parse(x).Base).Concat(new[] { job.Destination }));
+            return new NetworkAccess(Load(job == null ? Guid.Empty : job.NetworkKey));
         }
 
-        internal static NetworkAccess Connect(List<NetworkCredentialRecord> records, IEnumerable<string> paths)
+        internal static NetworkCredentialRecord Find(List<NetworkCredentialRecord> records, string share, NetworkRole role)
         {
-            Validate(records);
-            var needed = paths.Select(ShareFor).Where(x => x != null).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-            var selected = records.Where(x => needed.Contains(x.Share, StringComparer.OrdinalIgnoreCase)).ToList();
-            var scope = new NetworkAccess();
-            if (selected.Count == 0) return scope;
-            // Do not silently use the first server's credentials on unconfigured servers.
-            if (selected.Count != needed.Length)
-                throw new IOException("Укажите учётные данные для всех сетевых ресурсов этого задания или удалите отдельные учётные данные.");
-            try
+            return records.FirstOrDefault(x => x.Role == role &&
+                       String.Equals(x.Share, share, StringComparison.OrdinalIgnoreCase)) ??
+                   records.FirstOrDefault(x => x.Role == NetworkRole.Any &&
+                       String.Equals(x.Share, share, StringComparison.OrdinalIgnoreCase));
+        }
+
+        internal WindowsImpersonationContext Use(string path, NetworkRole role)
+        {
+            if (records.Count == 0) return null;
+            var record = Find(records, ShareFor(path), role);
+            if (record == null) return WindowsIdentity.Impersonate(IntPtr.Zero);
+            Connection connection;
+            if (!connections.TryGetValue(record, out connection))
             {
-                // NEW_CREDENTIALS clones local privileges but uses an isolated outbound logon session.
-                // Use intentionally invalid default credentials; only explicit WNet connections authenticate.
-                SafeFileHandle token;
-                if (!LogonUser("TiBackUp-Isolated", ".", Guid.NewGuid().ToString("N"), 9, 3, out token))
-                    throw new Win32Exception(Marshal.GetLastWin32Error());
-                using (token) scope.identity = new WindowsIdentity(token.DangerousGetHandle());
-                scope.context = scope.identity.Impersonate();
-                foreach (var record in selected)
-                {
-                    var resource = new NetResource { Type = 1, RemoteName = record.Share };
-                    int error = WNetAddConnection2(ref resource, record.Password, record.User, 0);
-                    if (error != 0) throw new IOException(record.Share + ": " + new Win32Exception(error).Message);
-                    scope.connected.Add(record.Share);
-                }
-                return scope;
+                // Start each outbound session from the process identity, even inside another share's scope.
+                using (WindowsIdentity.Impersonate(IntPtr.Zero))
+                    connection = new Connection(record);
+                connections.Add(record, connection);
             }
-            catch { scope.Dispose(); throw; }
+            return connection.Identity.Impersonate();
         }
 
         public void Dispose()
         {
-            try
+            foreach (var connection in connections.Values) connection.Dispose();
+        }
+
+        private sealed class Connection : IDisposable
+        {
+            internal readonly WindowsIdentity Identity;
+            private readonly string share;
+
+            internal Connection(NetworkCredentialRecord record)
             {
-                for (int i = connected.Count - 1; i >= 0; i--)
-                    WNetCancelConnection2(connected[i], 0, false);
+                share = record.Share;
+                // Each credential gets an isolated SMB session. No default credentials from this session are usable.
+                SafeFileHandle token;
+                if (!LogonUser("TiBackUp-Isolated", ".", Guid.NewGuid().ToString("N"), 9, 3, out token))
+                    throw new Win32Exception(Marshal.GetLastWin32Error());
+                using (token) Identity = new WindowsIdentity(token.DangerousGetHandle());
+                try
+                {
+                    using (Identity.Impersonate())
+                    {
+                        var resource = new NetResource { Type = 1, RemoteName = share };
+                        int error = WNetAddConnection2(ref resource, record.Password, record.User, 0);
+                        if (error != 0) throw new IOException(share + ": " + new Win32Exception(error).Message);
+                    }
+                }
+                catch { Identity.Dispose(); throw; }
             }
-            finally
+
+            public void Dispose()
             {
-                if (context != null) { context.Undo(); context.Dispose(); context = null; }
-                if (identity != null) { identity.Dispose(); identity = null; }
+                try
+                {
+                    using (Identity.Impersonate()) WNetCancelConnection2(share, 0, false);
+                }
+                finally { Identity.Dispose(); }
             }
         }
 
@@ -185,16 +212,17 @@ namespace TiBackUp
                     using (var stream = File.OpenRead(path)) request = (TestRequest)TestSerializer.Deserialize(stream);
                     var sources = Store.SourceLines(request.Sources).Select(Source.Parse).Where(x => ShareFor(x.Base) != null).ToList();
                     string destination = Store.Absolute(request.Destination);
-                    var paths = sources.Select(x => x.Base).Concat(new[] { destination }).ToArray();
-                    using (Connect(Load(request.Key), paths))
+                    using (var access = new NetworkAccess(Load(request.Key)))
                     {
                         foreach (var source in sources)
+                        using (access.Use(source.Base, NetworkRole.Source))
                         {
                             Backup.PlainPath(source.Base);
                             if (Directory.Exists(source.Base)) Directory.EnumerateFileSystemEntries(source.Base).FirstOrDefault();
                             else using (var input = File.OpenRead(source.Base)) { }
                         }
                         if (ShareFor(destination) != null)
+                        using (access.Use(destination, NetworkRole.Destination))
                         {
                             Backup.PlainPath(destination);
                             if (!Directory.Exists(destination)) throw new IOException("Для проверки создайте папку назначения на сервере.");
@@ -227,82 +255,123 @@ namespace TiBackUp
     }
 
 #if !SERVICE
-    internal sealed class NetworkEditor : System.Windows.Forms.Form
+    internal sealed class NetworkEditor : Form
     {
-        internal readonly List<NetworkCredentialRecord> Records;
-        private readonly System.Windows.Forms.ComboBox share = new System.Windows.Forms.ComboBox { Width = 340 };
-        private readonly System.Windows.Forms.TextBox user = new System.Windows.Forms.TextBox { Width = 340 };
-        private readonly System.Windows.Forms.TextBox password = new System.Windows.Forms.TextBox { Width = 340, UseSystemPasswordChar = true };
-        private readonly System.Windows.Forms.ListBox list = new System.Windows.Forms.ListBox { Dock = System.Windows.Forms.DockStyle.Top, Height = 115 };
+        private sealed class CredentialFields
+        {
+            internal string Share;
+            internal NetworkRole Role;
+            internal readonly TextBox User = new TextBox { Dock = DockStyle.Fill };
+            internal readonly TextBox Password = new TextBox { Dock = DockStyle.Fill, UseSystemPasswordChar = true };
+        }
+
+        internal List<NetworkCredentialRecord> Records { get; private set; }
+        private readonly List<CredentialFields> fields = new List<CredentialFields>();
         private readonly string sources, destination;
+
         internal NetworkEditor(List<NetworkCredentialRecord> records, IEnumerable<string> paths, string target)
         {
-            Records = records.Select(x => new NetworkCredentialRecord { Share = x.Share, User = x.User, Password = x.Password }).ToList();
-            sources = String.Join(Environment.NewLine, paths);
-            destination = target;
+            string[] sourcePaths = paths.ToArray();
+            sources = String.Join(Environment.NewLine, sourcePaths);
+            destination = target.Trim();
             Text = "Сетевой доступ";
-            StartPosition = System.Windows.Forms.FormStartPosition.CenterParent;
-            ClientSize = new System.Drawing.Size(620, 430);
-            AutoScroll = true;
-            var panel = new System.Windows.Forms.FlowLayoutPanel { Dock = System.Windows.Forms.DockStyle.Fill, FlowDirection = System.Windows.Forms.FlowDirection.TopDown, WrapContents = false, Padding = new System.Windows.Forms.Padding(12), AutoScroll = true };
-            foreach (string p in paths.Concat(new[] { target }))
-                try { string root = NetworkAccess.ShareFor(p); if (root != null && !share.Items.Contains(root)) share.Items.Add(root); } catch (ArgumentException) { }
-            if (share.Items.Count > 0) share.SelectedIndex = 0;
-            panel.Controls.Add(new System.Windows.Forms.Label { Text = "Ресурс (\\\\сервер\\папка)", AutoSize = true });
-            panel.Controls.Add(share);
-            panel.Controls.Add(new System.Windows.Forms.Label { Text = "Имя пользователя (сервер\\пользователь или домен\\пользователь)", AutoSize = true });
-            panel.Controls.Add(user);
-            panel.Controls.Add(new System.Windows.Forms.Label { Text = "Пароль", AutoSize = true });
-            panel.Controls.Add(password);
-            var buttons = new System.Windows.Forms.FlowLayoutPanel { Width = 570, Height = 38 };
-            var add = new System.Windows.Forms.Button { Text = "Добавить / изменить", AutoSize = true };
-            var remove = new System.Windows.Forms.Button { Text = "Удалить", AutoSize = true };
-            var test = new System.Windows.Forms.Button { Text = "Проверить от имени службы", AutoSize = true };
-            buttons.Controls.AddRange(new System.Windows.Forms.Control[] { add, remove, test });
-            panel.Controls.Add(buttons);
-            list.Width = 560; panel.Controls.Add(list);
-            var finish = new System.Windows.Forms.FlowLayoutPanel { Width = 560, Height = 40 };
-            var ok = new System.Windows.Forms.Button { Text = "Применить", AutoSize = true };
-            var cancel = new System.Windows.Forms.Button { Text = "Отмена", DialogResult = System.Windows.Forms.DialogResult.Cancel, AutoSize = true };
-            finish.Controls.AddRange(new System.Windows.Forms.Control[] { ok, cancel }); panel.Controls.Add(finish);
-            Controls.Add(panel); CancelButton = cancel;
-            RefreshList();
-            list.SelectedIndexChanged += delegate {
-                if (list.SelectedIndex < 0) return;
-                var selected = Records[list.SelectedIndex]; share.Text = selected.Share; user.Text = selected.User; password.Text = selected.Password;
+            StartPosition = FormStartPosition.CenterParent;
+            ClientSize = new Size(670, 490);
+            MinimumSize = new Size(620, 340);
+            AutoScaleMode = AutoScaleMode.Font;
+            Font = SystemFonts.MessageBoxFont;
+            ShowInTaskbar = false;
+
+            var body = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
+            var resources = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 1,
+                Padding = new Padding(12), GrowStyle = TableLayoutPanelGrowStyle.AddRows };
+            resources.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            body.Controls.Add(resources);
+            var shares = sourcePaths.Select(x => NetworkAccess.ShareFor(Source.Parse(x).Base))
+                .Where(x => x != null).Distinct(StringComparer.OrdinalIgnoreCase);
+            foreach (string share in shares)
+                AddFields(resources, records, share, NetworkRole.Source, "Источник");
+            string targetShare = NetworkAccess.ShareFor(destination);
+            if (targetShare != null)
+                AddFields(resources, records, targetShare, NetworkRole.Destination, "Назначение");
+
+            resources.Controls.Add(new Label { AutoSize = true, Margin = new Padding(3, 10, 3, 3),
+                Text = fields.Count == 0 ? @"Укажите сетевой путь вида \\сервер\ресурс в настройках задания."
+                    : @"Оставьте поля пустыми для доступа под учётной записью службы." });
+
+            var buttons = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 48, Padding = new Padding(12, 4, 0, 0) };
+            var ok = new Button { Text = "Применить", AutoSize = true };
+            var cancel = new Button { Text = "Отмена", DialogResult = DialogResult.Cancel, AutoSize = true };
+            var test = new Button { Text = "Проверить от имени службы", AutoSize = true, Enabled = fields.Count != 0 };
+            buttons.Controls.AddRange(new Control[] { ok, cancel, test });
+            Controls.Add(body);
+            Controls.Add(buttons);
+            AcceptButton = ok;
+            CancelButton = cancel;
+
+            ok.Click += delegate {
+                try { Records = ReadRecords(); DialogResult = DialogResult.OK; }
+                catch (ArgumentException error) { MessageBox.Show(this, error.Message, Text); }
             };
-            add.Click += delegate {
-                try {
-                    string root = NetworkAccess.ShareFor(share.Text);
-                    if (root == null || String.IsNullOrWhiteSpace(user.Text)) throw new ArgumentException("Укажите ресурс и имя пользователя.");
-                    var updated = Records.Where(x => !String.Equals(x.Share, root, StringComparison.OrdinalIgnoreCase)).ToList();
-                    updated.Add(new NetworkCredentialRecord { Share = root, User = user.Text.Trim(), Password = password.Text });
-                    NetworkAccess.Validate(updated);
-                    Records.Clear(); Records.AddRange(updated); RefreshList(); password.Clear();
-                } catch (Exception error) { System.Windows.Forms.MessageBox.Show(this, error.Message, Text); }
-            };
-            remove.Click += delegate { if (list.SelectedIndex >= 0) { Records.RemoveAt(list.SelectedIndex); RefreshList(); password.Clear(); } };
-            ok.Click += delegate { DialogResult = System.Windows.Forms.DialogResult.OK; Close(); };
             test.Click += async delegate {
                 try {
+                    var current = ReadRecords();
                     using (var service = new System.ServiceProcess.ServiceController(Store.ServiceName))
-                        if (service.Status != System.ServiceProcess.ServiceControllerStatus.Running) throw new IOException("Служба TiBackUp не запущена.");
-                    Guid id = NetworkAccess.RequestTest(Records, sources, destination);
+                        if (service.Status != System.ServiceProcess.ServiceControllerStatus.Running)
+                            throw new IOException("Служба TiBackUp не запущена.");
+                    Guid id = NetworkAccess.RequestTest(current, sources, destination);
                     test.Enabled = false;
                     for (int i = 0; i < 120 && !IsDisposed; i++) {
                         await System.Threading.Tasks.Task.Delay(1000);
                         string result = NetworkAccess.TestResult(id);
-                        if (result != null) { if (!IsDisposed) System.Windows.Forms.MessageBox.Show(this, result, Text); return; }
+                        if (result != null) { if (!IsDisposed) MessageBox.Show(this, result, Text); return; }
                     }
-                    if (!IsDisposed) System.Windows.Forms.MessageBox.Show(this, "Служба не ответила за 120 секунд; возможно, выполняется другое задание.", Text);
-                } catch (Exception error) { if (!IsDisposed) System.Windows.Forms.MessageBox.Show(this, error.Message, Text); }
+                    if (!IsDisposed) MessageBox.Show(this, "Служба не ответила за 120 секунд; возможно, выполняется другое задание.", Text);
+                } catch (Exception error) { if (!IsDisposed) MessageBox.Show(this, error.Message, Text); }
                 finally { if (!IsDisposed) test.Enabled = true; }
             };
         }
-        private void RefreshList()
+
+        private void AddFields(TableLayoutPanel resources, List<NetworkCredentialRecord> records,
+            string share, NetworkRole role, string label)
         {
-            list.Items.Clear();
-            foreach (var record in Records) list.Items.Add(record.Share + " — " + record.User);
+            var input = new CredentialFields { Share = share, Role = role };
+            var saved = NetworkAccess.Find(records, share, role);
+            if (saved != null) { input.User.Text = saved.User; input.Password.Text = saved.Password; }
+            fields.Add(input);
+            input.User.AccessibleName = label + " — пользователь";
+            input.Password.AccessibleName = label + " — пароль";
+            var group = new GroupBox { Text = label + " — " + share, Dock = DockStyle.Top,
+                AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink };
+            var box = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true,
+                ColumnCount = 2, Padding = new Padding(8, 4, 8, 8) };
+            box.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            box.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            box.Controls.Add(new Label { Text = "Пользователь", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0);
+            box.Controls.Add(input.User, 1, 0);
+            box.Controls.Add(new Label { Text = "Пароль", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 1);
+            box.Controls.Add(input.Password, 1, 1);
+            group.Controls.Add(box);
+            resources.Controls.Add(group);
+        }
+
+        private List<NetworkCredentialRecord> ReadRecords()
+        {
+            var result = new List<NetworkCredentialRecord>();
+            foreach (var input in fields)
+            {
+                string name = input.User.Text.Trim();
+                if (name.Length == 0)
+                {
+                    if (input.Password.TextLength != 0)
+                        throw new ArgumentException("Укажите пользователя для " + input.Share + ".");
+                    continue;
+                }
+                result.Add(new NetworkCredentialRecord { Share = input.Share, Role = input.Role,
+                    User = name, Password = input.Password.Text });
+            }
+            NetworkAccess.Validate(result);
+            return result;
         }
     }
 #endif

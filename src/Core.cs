@@ -343,16 +343,18 @@ namespace TiBackUp
         internal static string Run(Job job, CancellationToken token)
         {
             job.Validate();
-            using (NetworkAccess.Connect(job))
-                return RunConnected(job, token);
+            using (var access = NetworkAccess.Open(job))
+            using (access.Use(job.Destination, NetworkRole.Destination))
+                return RunConnected(job, token, access);
         }
 
-        private static string RunConnected(Job job, CancellationToken token)
+        private static string RunConnected(Job job, CancellationToken token, NetworkAccess access)
         {
             string folder = Store.Absolute(job.Destination);
             string resolvedFolder = NativePath.ResolveExistingAncestor(folder);
             var sources = Store.SourceLines(job.Sources).Select(Source.Parse).ToList();
             foreach (Source source in sources)
+            using (access.Use(source.Base, NetworkRole.Source))
             {
                 PlainPath(source.Base);
                 string resolvedSource = NativePath.ResolveExistingAncestor(source.Base);
@@ -379,7 +381,7 @@ namespace TiBackUp
                         ownsPending = true;
                         using (var archive = new ZipArchive(file, ZipArchiveMode.Create, true))
                         using (var shadows = job.CopyOpenFiles ? new ShadowCopies() : null)
-                            Fill(job, sources, exclusions, token, pending, archive, hashes, shadows, captured);
+                            Fill(job, sources, exclusions, token, pending, archive, hashes, shadows, captured, access);
                         file.Flush(true);
                     }
                     if (job.Verify) VerifyZip(pending, new Dictionary<string, string>(hashes, StringComparer.OrdinalIgnoreCase), token);
@@ -391,7 +393,7 @@ namespace TiBackUp
                     Directory.CreateDirectory(pending);
                     ownsPending = true;
                     using (var shadows = job.CopyOpenFiles ? new ShadowCopies() : null)
-                        Fill(job, sources, exclusions, token, pending, null, hashes, shadows, captured);
+                        Fill(job, sources, exclusions, token, pending, null, hashes, shadows, captured, access);
                     token.ThrowIfCancellationRequested();
                     final = ArchiveCatalog.Publish(job, folder, pending, created);
                 }
@@ -401,7 +403,7 @@ namespace TiBackUp
                 if (ownsPending && (File.Exists(pending) || Directory.Exists(pending))) RemoveTree(pending);
             }
             if (captured != null)
-                DeleteArchivedSources(job, final, captured, hashes, token);
+                DeleteArchivedSources(job, final, captured, hashes, token, access);
             if (job.Keep > 0)
             {
                 try
@@ -429,7 +431,7 @@ namespace TiBackUp
         // Hold the final archive open against modification/deletion during cleanup.
         // Delete only the exact live file handle whose content matches the verified archive.
         private static void DeleteArchivedSources(Job job, string final, List<CapturedFile> captured,
-            Dictionary<string, string> hashes, CancellationToken token)
+            Dictionary<string, string> hashes, CancellationToken token, NetworkAccess access)
         {
             using (var file = job.Zip ? new FileStream(final, FileMode.Open, FileAccess.Read, FileShare.Read) : null)
             {
@@ -451,10 +453,13 @@ namespace TiBackUp
                     CapturedFile source = group.First();
                     try
                     {
-                        PlainPath(source.Path);
                         using (var copy = job.Zip ? null : OpenVerifiedCopy(final, source.Relative, hashes[source.Relative], token))
+                        using (access.Use(source.Path, NetworkRole.Source))
+                        {
+                            PlainPath(source.Path);
                             NativePath.DeleteVerifiedFile(source.Path, source.Modified, stream =>
                                 Hash(stream, token) == hashes[source.Relative], token);
+                        }
                         Store.Log(job, " — удалён исходник: " + source.Path);
                     }
                     catch (OperationCanceledException) { throw; }
@@ -483,28 +488,32 @@ namespace TiBackUp
         }
 
         private static void Fill(Job job, IList<Source> sources, string[] exclusions, CancellationToken token,
-            string pending, ZipArchive archive, Dictionary<string, string> hashes, ShadowCopies shadows, List<CapturedFile> captured)
+            string pending, ZipArchive archive, Dictionary<string, string> hashes, ShadowCopies shadows,
+            List<CapturedFile> captured, NetworkAccess access)
         {
             for (int i = 0; i < sources.Count; i++)
             {
                 Source source = sources[i];
                 token.ThrowIfCancellationRequested();
-                string shadow = shadows == null ? null : shadows.Map(source.Base);
-                FileAttributes attr = shadow == null ? Attributes(source.Base) : ShadowFile.Attributes(shadow);
-                string leaf = Path.GetFileName(source.Base.TrimEnd('\\'));
-                string label = (i + 1).ToString("D2", CultureInfo.InvariantCulture) + "-" +
-                    (String.IsNullOrEmpty(leaf) || leaf.EndsWith(":") ? "disk" : leaf);
-                bool directory = (attr & FileAttributes.Directory) != 0;
-                int matched = Add(source.Base, shadow, directory ? label : label + "/" + leaf, attr, source.Mask, job,
-                    exclusions, token, pending, archive, hashes, true, captured);
-                if (source.Mask != null && matched == 0)
-                    throw new IOException("Не найдено файлов по маске: " + source.Base + source.Mask);
+                using (access.Use(source.Base, NetworkRole.Source))
+                {
+                    string shadow = shadows == null ? null : shadows.Map(source.Base);
+                    FileAttributes attr = shadow == null ? Attributes(source.Base) : ShadowFile.Attributes(shadow);
+                    string leaf = Path.GetFileName(source.Base.TrimEnd('\\'));
+                    string label = (i + 1).ToString("D2", CultureInfo.InvariantCulture) + "-" +
+                        (String.IsNullOrEmpty(leaf) || leaf.EndsWith(":") ? "disk" : leaf);
+                    bool directory = (attr & FileAttributes.Directory) != 0;
+                    int matched = Add(source.Base, shadow, directory ? label : label + "/" + leaf, attr, source.Mask, job,
+                        exclusions, token, pending, archive, hashes, true, captured, access);
+                    if (source.Mask != null && matched == 0)
+                        throw new IOException("Не найдено файлов по маске: " + source.Base + source.Mask);
+                }
             }
         }
 
         private static int Add(string path, string shadow, string relative, FileAttributes attr, string mask, Job job,
             string[] exclusions, CancellationToken token, string pending, ZipArchive archive,
-            Dictionary<string, string> hashes, bool root, List<CapturedFile> captured)
+            Dictionary<string, string> hashes, bool root, List<CapturedFile> captured, NetworkAccess access)
         {
             token.ThrowIfCancellationRequested();
             string leaf = Path.GetFileName(path.TrimEnd('\\'));
@@ -514,7 +523,9 @@ namespace TiBackUp
             {
                 if (!root && !job.Recursive) return 0;
                 if (archive != null) archive.CreateEntry(relative + "/");
-                else Directory.CreateDirectory(Path.Combine(pending, relative.Replace('/', '\\')));
+                else
+                    using (access.Use(pending, NetworkRole.Destination))
+                        Directory.CreateDirectory(Path.Combine(pending, relative.Replace('/', '\\')));
                 int matched = 0;
                 var children = shadow == null ? Directory.EnumerateFileSystemEntries(path).Select(Path.GetFileName)
                     : ShadowFile.Names(shadow);
@@ -525,7 +536,7 @@ namespace TiBackUp
                     FileAttributes childAttributes = shadowChild == null ? File.GetAttributes(child) :
                         ShadowFile.Attributes(shadowChild);
                     matched += Add(child, shadowChild, relative + "/" + name, childAttributes,
-                        mask, job, exclusions, token, pending, archive, hashes, false, captured);
+                        mask, job, exclusions, token, pending, archive, hashes, false, captured, access);
                 }
                 return matched;
             }
@@ -542,18 +553,20 @@ namespace TiBackUp
             }
             else
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(target));
                 string expected;
-                using (var output = new FileStream(target, FileMode.CreateNew))
+                using (var destination = OpenOutput(target, access, NetworkRole.Destination))
                 {
-                    expected = CopyFile(path, shadow, output, job, token);
-                    output.Flush(true);
+                    expected = CopyFile(path, shadow, destination, job, token);
+                    destination.Flush(true);
                 }
-                if (job.Verify)
-                    using (var input = File.OpenRead(target))
-                        if (Hash(input, token) != expected) throw new IOException("Ошибка проверки: " + target);
+                using (access.Use(target, NetworkRole.Destination))
+                {
+                    if (job.Verify)
+                        using (var input = File.OpenRead(target))
+                            if (Hash(input, token) != expected) throw new IOException("Ошибка проверки: " + target);
+                    File.SetLastWriteTimeUtc(target, modified);
+                }
                 if (captured != null) hashes.Add(relative, expected);
-                File.SetLastWriteTimeUtc(target, modified);
             }
             if (shadow == null && File.GetLastWriteTimeUtc(path) != modified)
                 throw new IOException("Исходный файл изменился при копировании: " + path);
@@ -570,6 +583,15 @@ namespace TiBackUp
             return System.Text.RegularExpressions.Regex.IsMatch(name, pattern,
                 System.Text.RegularExpressions.RegexOptions.IgnoreCase |
                 System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+        }
+
+        private static FileStream OpenOutput(string path, NetworkAccess access, NetworkRole role)
+        {
+            using (access.Use(path, role))
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(path));
+                return new FileStream(path, FileMode.CreateNew);
+            }
         }
 
         private static string CopyFile(string path, string shadow, Stream output, Job job, CancellationToken token)
@@ -639,13 +661,26 @@ namespace TiBackUp
             if (hashes.Count != 0) throw new IOException("В архиве отсутствуют файлы.");
         }
 
-        internal static string Restore(string snapshot, string destination)
+        internal static string Restore(string snapshot, string destination, NetworkAccess access)
+        {
+            NetworkRole targetRole = String.Equals(NetworkAccess.ShareFor(snapshot), NetworkAccess.ShareFor(destination),
+                StringComparison.OrdinalIgnoreCase) ? NetworkRole.Destination : NetworkRole.Source;
+            using (access.Use(destination, targetRole))
+                return RestoreConnected(snapshot, destination, access, targetRole);
+        }
+
+        private static string RestoreConnected(string snapshot, string destination, NetworkAccess access, NetworkRole targetRole)
         {
             PlainPath(destination);
-            PlainPath(snapshot);
-            bool isFolder = Directory.Exists(snapshot);
-            if (isFolder && Store.Within(NativePath.ResolveExistingAncestor(snapshot),
-                NativePath.ResolveExistingAncestor(destination)))
+            bool isFolder;
+            string resolvedSnapshot;
+            using (access.Use(snapshot, NetworkRole.Destination))
+            {
+                PlainPath(snapshot);
+                isFolder = Directory.Exists(snapshot);
+                resolvedSnapshot = isFolder ? NativePath.ResolveExistingAncestor(snapshot) : null;
+            }
+            if (isFolder && Store.Within(resolvedSnapshot, NativePath.ResolveExistingAncestor(destination)))
                 throw new IOException("Выберите папку восстановления за пределами выбранной копии.");
             string output = Store.Absolute(destination);
             Directory.CreateDirectory(output);
@@ -653,10 +688,17 @@ namespace TiBackUp
             Directory.CreateDirectory(pending);
             try
             {
-                if (isFolder) RestoreFolder(snapshot, pending, true);
+                if (isFolder)
+                {
+                    using (access.Use(snapshot, NetworkRole.Destination))
+                        RestoreFolder(snapshot, pending, true, access, targetRole);
+                }
                 else
                 {
-                    using (var zip = ZipFile.OpenRead(snapshot))
+                    ZipArchive archive;
+                    using (access.Use(snapshot, NetworkRole.Destination))
+                        archive = ZipFile.OpenRead(snapshot);
+                    using (var zip = archive)
                     {
                         foreach (ZipArchiveEntry entry in zip.Entries)
                         {
@@ -705,7 +747,7 @@ namespace TiBackUp
                 "0123456789¹²³".Contains(baseName[3]));
         }
 
-        private static void RestoreFolder(string source, string output, bool root)
+        private static void RestoreFolder(string source, string output, bool root, NetworkAccess access, NetworkRole targetRole)
         {
             foreach (string entry in Directory.EnumerateFileSystemEntries(source))
             {
@@ -715,14 +757,15 @@ namespace TiBackUp
                 string target = Path.Combine(output, Path.GetFileName(entry));
                 if ((attr & FileAttributes.Directory) != 0)
                 {
-                    Directory.CreateDirectory(target);
-                    RestoreFolder(entry, target, false);
+                    using (access.Use(target, targetRole)) Directory.CreateDirectory(target);
+                    RestoreFolder(entry, target, false, access, targetRole);
                 }
                 else
                 {
                     using (var input = File.OpenRead(entry))
-                    using (var copy = new FileStream(target, FileMode.CreateNew)) input.CopyTo(copy);
-                    File.SetLastWriteTimeUtc(target, File.GetLastWriteTimeUtc(entry));
+                    using (var copy = OpenOutput(target, access, targetRole)) input.CopyTo(copy);
+                    DateTime modified = File.GetLastWriteTimeUtc(entry);
+                    using (access.Use(target, targetRole)) File.SetLastWriteTimeUtc(target, modified);
                 }
             }
         }

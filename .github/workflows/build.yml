@@ -29,6 +29,8 @@ jobs:
           .\Build.ps1
       - name: Test schedule recurrence
         run: ./tests/Schedule.Tests.ps1
+      - name: Test separate SMB credentials
+        run: ./tests/Network.Tests.ps1
       - name: Compile installer
         run: |
           $ErrorActionPreference = 'Stop'

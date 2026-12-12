@@ -333,7 +333,11 @@ namespace TiBackUp
                 {
                     try
                     {
-                        BackupCopy[] result = await Task.Run(() => { using (NetworkAccess.Connect(job)) return Backup.Copies(job).ToArray(); });
+                        BackupCopy[] result = await Task.Run(() => {
+                            using (var access = NetworkAccess.Open(job))
+                            using (access.Use(job.Destination, NetworkRole.Destination))
+                                return Backup.Copies(job).ToArray();
+                        });
                         if (IsDisposed || Selected == job)
                         {
                             if (!IsDisposed)
@@ -373,8 +377,8 @@ namespace TiBackUp
             try
             {
                 string result = await Task.Run(() => {
-                    using (NetworkAccess.Connect(job))
-                        return Backup.Restore(path, destination);
+                    using (var access = NetworkAccess.Open(job))
+                        return Backup.Restore(path, destination, access);
                 });
                 if (job != null) Store.Log(job, " — восстановлено: " + path + " -> " + result);
                 else Store.Log("Восстановлено: " + path + " -> " + result);
@@ -611,8 +615,13 @@ namespace TiBackUp
             Row(form, 12, "", Flow(deleteSources));
             var network = new Button { Text = "Сетевой доступ…", AutoSize = true };
             network.Click += delegate {
-                using (var dialog = new NetworkEditor(credentials, Store.SourceLines(String.Join(Environment.NewLine, sources.Items.Cast<string>())), destination.Text))
-                    if (dialog.ShowDialog(this) == DialogResult.OK) { credentials = dialog.Records; credentialsChanged = true; }
+                try
+                {
+                    using (var dialog = new NetworkEditor(credentials,
+                        Store.SourceLines(String.Join(Environment.NewLine, sources.Items.Cast<string>())), destination.Text))
+                        if (dialog.ShowDialog(this) == DialogResult.OK) { credentials = dialog.Records; credentialsChanged = true; }
+                }
+                catch (ArgumentException error) { MessageBox.Show(this, error.Message, Text); }
             };
             Row(form, 13, "", Flow(save, cancel, network));
             CancelButton = cancel;

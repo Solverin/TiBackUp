@@ -141,15 +141,17 @@ if ($general -notmatch 'one' -or $general -notmatch 'two' -or $general -notmatch
 # Restore ZIP directly, with collision protection.
 $backup = $assembly.GetType('TiBackUp.Backup', $true)
 $restore = $backup.GetMethod('Restore', $flags)
+$openNetwork = $assembly.GetType('TiBackUp.NetworkAccess', $true).GetMethod('Open', $flags)
+$access = $openNetwork.Invoke($null, [object[]]@($null))
 $testRoot = [IO.Path]::Combine([IO.Path]::GetTempPath(), 'tb-restore-test-' + [Guid]::NewGuid().ToString('N'))
 try {
     $source = [IO.Directory]::CreateDirectory([IO.Path]::Combine($testRoot,'source')).FullName
     $dest = [IO.Directory]::CreateDirectory([IO.Path]::Combine($testRoot,'dest')).FullName
     [IO.File]::WriteAllText([IO.Path]::Combine($source,'test.txt'), 'restore test')
-    $result = $restore.Invoke($null,[object[]]@($source.PSObject.BaseObject,$dest.PSObject.BaseObject))
+    $result = $restore.Invoke($null,[object[]]@($source.PSObject.BaseObject,$dest.PSObject.BaseObject,$access))
     if ($result -ne $dest -or [IO.File]::ReadAllText([IO.Path]::Combine($dest,'test.txt')) -ne 'restore test') { throw 'Direct folder restore failed' }
     $collision = $false
-    try { $null = $restore.Invoke($null,[object[]]@($source.PSObject.BaseObject,$dest.PSObject.BaseObject)) }
+    try { $null = $restore.Invoke($null,[object[]]@($source.PSObject.BaseObject,$dest.PSObject.BaseObject,$access)) }
     catch {
         $cause = $_.Exception
         while ($null -ne $cause -and -not ($cause -is [IO.IOException])) { $cause = $cause.InnerException }
@@ -157,5 +159,8 @@ try {
         $collision = $true
     }
     if (-not $collision -or [IO.File]::ReadAllText([IO.Path]::Combine($dest,'test.txt')) -ne 'restore test') { throw 'Restore collision protection failed' }
-} finally { Remove-Item -LiteralPath $testRoot -Recurse -Force -ErrorAction SilentlyContinue }
+} finally {
+    $access.Dispose()
+    Remove-Item -LiteralPath $testRoot -Recurse -Force -ErrorAction SilentlyContinue
+}
 Write-Host 'Job journal and direct restore tests passed.'
