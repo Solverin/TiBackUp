@@ -73,13 +73,61 @@ jobs:
             if ($packedVersion -ne $version) { throw "Source ZIP version mismatch: $name" }
           }
           "PACKAGE=$zip" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Scan deliverables with Microsoft Defender
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $status = Get-MpComputerStatus
+          if (-not $status.AntivirusEnabled -or -not $status.AMServiceEnabled) {
+            throw 'Microsoft Defender is not active; scan cannot be verified.'
+          }
+          Update-MpSignature
+          $status = Get-MpComputerStatus
+          if (-not $status.AntivirusEnabled -or $status.AntivirusSignatureAge -gt 2) {
+            throw 'Defender antivirus signatures are not current.'
+          }
+          $paths = @('dist\TiBackUp.exe','dist\TiBackUpService.exe','dist\TiBackUpSetup.exe',$env:PACKAGE)
+          $before = @{}
+          foreach ($path in $paths) {
+            $full = (Resolve-Path -LiteralPath $path).Path
+            $before[$full] = (Get-FileHash -LiteralPath $full -Algorithm SHA256).Hash
+          }
+          $started = Get-Date
+          foreach ($full in $before.Keys) {
+            Write-Host "Scanning $full"
+            Start-MpScan -ScanType CustomScan -ScanPath $full
+          }
+          $detections = @(Get-MpThreatDetection | Where-Object {
+            $_.InitialDetectionTime -ge $started -or $_.LastThreatStatusChangeTime -ge $started
+          })
+          if ($detections.Count -gt 0) {
+            $detections | Format-List ThreatID,Resources,InitialDetectionTime,ActionSuccess | Out-String | Write-Host
+            throw 'Defender reported a detection during verification; publication blocked.'
+          }
+          foreach ($full in $before.Keys) {
+            if ((Get-FileHash -LiteralPath $full -Algorithm SHA256).Hash -ne $before[$full]) {
+              throw "Scanned deliverable changed: $full"
+            }
+          }
+          Write-Host "Defender signature version: $($status.AntivirusSignatureVersion)"
+      - name: Generate SHA256 checksums
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $paths = @('dist\TiBackUp.exe','dist\TiBackUpService.exe','dist\TiBackUpSetup.exe',$env:PACKAGE)
+          foreach ($path in $paths) {
+            $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+            $name = Split-Path -Leaf $path
+            "$hash  $name" | Set-Content -LiteralPath "$path.sha256" -Encoding ASCII
+            Write-Host "$hash  $name"
+          }
       - name: Upload build
         uses: actions/upload-artifact@v6
         with:
           name: TiBackUp-Windows
           path: |
             dist/*.exe
+            dist/*.exe.sha256
             ${{ env.PACKAGE }}
+            ${{ env.PACKAGE }}.sha256
           if-no-files-found: error
 
   release:
