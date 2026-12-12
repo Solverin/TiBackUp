@@ -1,4 +1,4 @@
-﻿#define MyAppVersion "1.5.0"
+﻿#define MyAppVersion "1.5.1"
 [Setup]
 AppId=TiBackUp
 AppName=TiBackUp
@@ -17,7 +17,7 @@ SetupIconFile=src\TiBackUp.ico
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
-VersionInfoVersion=1.5.0.0
+VersionInfoVersion=1.5.1.0
 VersionInfoCompany=TiBackUp Project
 VersionInfoCopyright=Copyright (c) TiBackUp Project 2026
 [Languages]

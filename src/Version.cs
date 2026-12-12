@@ -6,8 +6,8 @@ using System.Reflection;
 #endif
 [assembly: AssemblyProduct("TiBackUp")]
 [assembly: AssemblyDescription("Windows backup and recovery")]
-[assembly: AssemblyVersion("1.5.0.0")]
-[assembly: AssemblyFileVersion("1.5.0.0")]
+[assembly: AssemblyVersion("1.5.1.0")]
+[assembly: AssemblyFileVersion("1.5.1.0")]
 [assembly: AssemblyCompany("TiBackUp Project")]
 [assembly: AssemblyCopyright("Copyright © TiBackUp Project 2026")]
-[assembly: AssemblyInformationalVersion("1.5.0")]
+[assembly: AssemblyInformationalVersion("1.5.1")]
