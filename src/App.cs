@@ -38,9 +38,9 @@ namespace TiBackUp
     internal sealed class Dashboard : Form
     {
         private readonly ListBox jobs = new ListBox { Dock = DockStyle.Fill, DrawMode = DrawMode.OwnerDrawFixed, IntegralHeight = false };
-        private readonly ListBox copies = new ListBox { Dock = DockStyle.Fill, HorizontalScrollbar = true };
+        private readonly ListBox copies = new ListBox { Dock = DockStyle.Fill, HorizontalScrollbar = true, IntegralHeight = false, BorderStyle = BorderStyle.FixedSingle };
         private readonly TextBox log = new TextBox { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true,
-            WordWrap = false, ScrollBars = ScrollBars.Both };
+            WordWrap = false, ScrollBars = ScrollBars.Both, BorderStyle = BorderStyle.FixedSingle };
         private readonly Label status = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft };
         private readonly Timer timer = new Timer { Interval = 1000 };
         private readonly Dictionary<Guid, JobRunState> jobStates = new Dictionary<Guid, JobRunState>();
@@ -104,7 +104,7 @@ namespace TiBackUp
                 actions.Controls.Add(item);
             actions.Controls[0].Tag = "primary";
             jobActions.Controls.Add(actions, 0, 1);
-            var details = new Label { Dock = DockStyle.Fill, Padding = new Padding(8), AutoEllipsis = true };
+            var details = new TextBox { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, WordWrap = true, ScrollBars = ScrollBars.Vertical, BorderStyle = BorderStyle.FixedSingle, TabStop = false };
             jobActions.Controls.Add(details, 0, 2);
             Action updateDetails = delegate {
                 Job job = Selected;
@@ -122,7 +122,11 @@ namespace TiBackUp
                 Font = new Font("Segoe UI Semibold", 14), TextAlign = ContentAlignment.MiddleLeft }, 0, 0);
             var recoveryActions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true };
             recoveryActions.Controls.Add(Button("Обновить", () => RefreshCopies(true)));
-            recoveryActions.Controls.Add(Button("Восстановить копию", RestoreSelected));
+            var restoreButton = Button("Восстановить копию", RestoreSelected);
+            restoreButton.Tag = "primary";
+            restoreButton.Enabled = false;
+            copies.SelectedIndexChanged += delegate { restoreButton.Enabled = copies.SelectedItem is BackupCopy; };
+            recoveryActions.Controls.Add(restoreButton);
             recoveryPanel.Controls.Add(recoveryActions, 0, 1);
             recoveryPanel.Controls.Add(copies, 0, 2);
             var journalPanel = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3 };
@@ -132,6 +136,7 @@ namespace TiBackUp
             journalPanel.Controls.Add(new Label { Text = "Журнал", Dock = DockStyle.Fill,
                 Font = new Font("Segoe UI Semibold", 14), TextAlign = ContentAlignment.MiddleLeft }, 0, 0);
             journalPanel.Controls.Add(allLogs, 0, 1);
+            log.Font = new Font("Consolas", 10);
             journalPanel.Controls.Add(log, 0, 2);
             allLogs.CheckedChanged += delegate { logLength = -1; RefreshLog(); };
 
