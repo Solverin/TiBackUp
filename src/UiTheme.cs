@@ -58,6 +58,7 @@ namespace TiBackUp
             foreach (Control control in parent.Controls)
             {
                 control.ForeColor = Text;
+                string role = control.Tag as string;
                 if (control is Form || control is TableLayoutPanel || control is FlowLayoutPanel ||
                     control is Panel || control is TabPage || control is TabControl)
                     control.BackColor = Window;
@@ -72,13 +73,40 @@ namespace TiBackUp
                     button.FlatAppearance.BorderColor = Border;
                     button.BackColor = Surface;
                     button.ForeColor = Text;
+                    if (role == "selected-nav" || role == "primary")
+                    {
+                        button.BackColor = dark ? Color.FromArgb(42, 105, 165) : Color.FromArgb(35, 101, 171);
+                        button.ForeColor = Color.White;
+                        button.FlatAppearance.BorderColor = button.BackColor;
+                    }
+                    else if (role == "nav")
+                    {
+                        button.BackColor = Window;
+                        button.FlatAppearance.BorderColor = Window;
+                    }
+                    button.FlatAppearance.MouseOverBackColor = role == "selected-nav" || role == "primary" ? Color.FromArgb(32, 90, 150) : Border;
                 }
-                else if (control is CheckBox || control is RadioButton || control is Label)
-                    control.BackColor = Window;
                 else if (control is LinkLabel)
                 {
                     control.BackColor = Window;
-                    control.ForeColor = Accent;
+                    LinkLabel link = (LinkLabel)control;
+                    link.LinkColor = Accent;
+                    link.ActiveLinkColor = Accent;
+                    link.VisitedLinkColor = Accent;
+                }
+                else if (control is CheckBox || control is RadioButton || control is Label)
+                {
+                    control.BackColor = Window;
+                    if (role == "danger") control.ForeColor = dark ? Color.FromArgb(255, 160, 160) : Color.FromArgb(155, 34, 34);
+                    if (role == "muted") control.ForeColor = Muted;
+                }
+                if (control is DateTimePicker)
+                {
+                    DateTimePicker picker = (DateTimePicker)control;
+                    picker.CalendarMonthBackground = Surface;
+                    picker.CalendarForeColor = Text;
+                    picker.CalendarTitleBackColor = Window;
+                    picker.CalendarTitleForeColor = Text;
                 }
                 ApplyChildren(control);
             }
