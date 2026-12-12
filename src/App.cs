@@ -83,6 +83,7 @@ namespace TiBackUp
             jobPanel.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             jobs.Font = Font;
             jobs.ItemHeight = Math.Max(32, Font.Height + 12);
+            Shown += delegate { jobs.ItemHeight = Math.Max(jobs.ItemHeight, jobs.Font.Height + 12); };
             jobs.BorderStyle = BorderStyle.FixedSingle;
             jobs.AccessibleDescription = "Жёлтый кружок — выполняется; зелёная галочка — успешно; красный кружок — ошибка.";
             jobs.DrawItem += DrawJob;
@@ -174,14 +175,21 @@ namespace TiBackUp
                 sidebar.Controls.Add(nav);
             }
             bool collapsed = false;
+            float expandedWidth = 0;
+            int expandedButtonWidth = 0;
             var iconFont = new Font("Segoe MDL2 Assets", 12);
             FormClosed += delegate { iconFont.Dispose(); };
             var collapse = Button("Свернуть", delegate {
+                if (!collapsed)
+                {
+                    expandedWidth = layout.ColumnStyles[0].Width;
+                    expandedButtonWidth = navigation[0].Width;
+                }
                 collapsed = !collapsed;
-                layout.ColumnStyles[0].Width = collapsed ? 58 : 178;
+                layout.ColumnStyles[0].Width = collapsed ? expandedWidth * 58f / 178f : expandedWidth;
                 for (int i = 0; i < navigation.Count; i++)
                 {
-                    navigation[i].Width = collapsed ? 40 : 158;
+                    navigation[i].Width = collapsed ? Math.Max(1, (int)Math.Round(expandedButtonWidth * 40.0 / 158.0)) : expandedButtonWidth;
                     navigation[i].Text = collapsed ? glyphs[i] : labels[i];
                     navigation[i].Font = collapsed ? iconFont : Font;
                     navigation[i].TextAlign = collapsed ? ContentAlignment.MiddleCenter : ContentAlignment.MiddleLeft;
@@ -194,6 +202,7 @@ namespace TiBackUp
             tips.SetToolTip(collapse, collapse.AccessibleName);
             sidebar.Controls.Add(collapse);
             sidebar.Controls.SetChildIndex(collapse, 0);
+            collapse.Tag = "nav";
             layout.Controls.Add(status, 0, 2);
             layout.SetColumnSpan(status, 3);
             Controls.Add(layout);
@@ -646,7 +655,7 @@ namespace TiBackUp
             Section(form, 7, "Копирование и хранение");
             Section(form, 14, "Расписание");
             Row(form, 1, "Название", name);
-            var sourceButtons = new FlowLayoutPanel { Dock = DockStyle.Fill };
+            var sourceButtons = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = true, AutoScroll = true };
             var addFolder = new Button { Text = "Папка…", AutoSize = true };
             var addFile = new Button { Text = "Файлы…", AutoSize = true };
             var addPath = new Button { Text = "Путь или маска…", AutoSize = true };
@@ -671,7 +680,7 @@ namespace TiBackUp
             sourceButtons.Controls.AddRange(new Control[] { addFolder, addFile, addPath, removePath });
             var sourcePanel = new TableLayoutPanel { Dock = DockStyle.Fill };
             sourcePanel.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            sourcePanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 37));
+            sourcePanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 44));
             sources.Dock = DockStyle.Fill;
             sourcePanel.Controls.Add(sources, 0, 0);
             sourcePanel.Controls.Add(sourceButtons, 0, 1);
@@ -807,7 +816,7 @@ namespace TiBackUp
 
         private static FlowLayoutPanel Flow(params Control[] items)
         {
-            var flow = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false };
+            var flow = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, AutoScroll = true };
             flow.Controls.AddRange(items);
             return flow;
         }
