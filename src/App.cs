@@ -102,6 +102,7 @@ namespace TiBackUp
             foreach (Button item in new[] { Button("Новое задание", () => Edit(null)), Button("Изменить", () => Edit(Selected)),
                 Button("Запустить", Queue), Button("Удалить", Delete), Button("Импорт APBackUp", Import) })
                 actions.Controls.Add(item);
+            actions.Controls[0].Tag = "primary";
             jobActions.Controls.Add(actions, 0, 1);
             var details = new Label { Dock = DockStyle.Fill, Padding = new Padding(8), AutoEllipsis = true };
             jobActions.Controls.Add(details, 0, 2);
@@ -168,6 +169,8 @@ namespace TiBackUp
                 sidebar.Controls.Add(nav);
             }
             bool collapsed = false;
+            var iconFont = new Font("Segoe MDL2 Assets", 12);
+            FormClosed += delegate { iconFont.Dispose(); };
             var collapse = Button("Свернуть", delegate {
                 collapsed = !collapsed;
                 layout.ColumnStyles[0].Width = collapsed ? 58 : 178;
@@ -175,7 +178,7 @@ namespace TiBackUp
                 {
                     navigation[i].Width = collapsed ? 40 : 158;
                     navigation[i].Text = collapsed ? glyphs[i] : labels[i];
-                    navigation[i].Font = collapsed ? new Font("Segoe MDL2 Assets", 12) : Font;
+                    navigation[i].Font = collapsed ? iconFont : Font;
                     navigation[i].TextAlign = collapsed ? ContentAlignment.MiddleCenter : ContentAlignment.MiddleLeft;
                 }
             });
@@ -360,7 +363,11 @@ namespace TiBackUp
             using (var file = new OpenFileDialog { Filter = "Задания APBackUp (*.bpd;*.ini)|*.bpd;*.ini|Все файлы|*.*" })
                 if (file.ShowDialog(this) == DialogResult.OK)
                 {
-                    using (var form = new ImportForm(IniSection.Read(file.FileName))) form.ShowDialog(this);
+                    using (var form = new ImportForm(IniSection.Read(file.FileName)))
+                    {
+                        UiTheme.Apply(form);
+                        form.ShowDialog(this);
+                    }
                     Reload(Guid.Empty);
                 }
         }
@@ -711,7 +718,10 @@ namespace TiBackUp
             var network = new Button { Text = "Сетевой доступ…", AutoSize = true };
             network.Click += delegate {
                 using (var dialog = new NetworkEditor(credentials, Store.SourceLines(String.Join(Environment.NewLine, sources.Items.Cast<string>())), destination.Text))
+                {
+                    UiTheme.Apply(dialog);
                     if (dialog.ShowDialog(this) == DialogResult.OK) { credentials = dialog.Records; credentialsChanged = true; }
+                }
             };
             save.Tag = "primary";
             var footer = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, WrapContents = false, Padding = new Padding(0, 5, 0, 0) };
