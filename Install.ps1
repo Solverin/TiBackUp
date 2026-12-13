@@ -119,7 +119,7 @@ function Register-Product {
     $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $uninstall = '"' + $powershell + '" -NoProfile -ExecutionPolicy Bypass -File "' + $uninstallScript + '"'
     New-Item -Path $key -Force | Out-Null
-    foreach ($pair in @(@('DisplayName','TiBackUp'), @('DisplayVersion','1.5.1'), @('Publisher','TiBackUp Project'),
+    foreach ($pair in @(@('DisplayName','TiBackUp'), @('DisplayVersion','1.5.2'), @('Publisher','TiBackUp Project'),
         @('InstallLocation',$target), @('DisplayIcon',$uiExe), @('UninstallString',$uninstall))) {
         New-ItemProperty -Path $key -Name $pair[0] -Value $pair[1] -PropertyType String -Force | Out-Null
     }
@@ -192,7 +192,7 @@ try {
     if ($Prebuilt) {
         foreach ($name in 'TiBackUp.exe','TiBackUpService.exe') {
             $source = Join-Path (Join-Path $PSScriptRoot 'dist') $name
-            if ([Reflection.AssemblyName]::GetAssemblyName($source).Version.ToString() -ne '1.5.1.0') { throw 'Неверная версия EXE.' }
+            if ([Reflection.AssemblyName]::GetAssemblyName($source).Version.ToString() -ne '1.5.2.0') { throw 'Неверная версия EXE.' }
             Copy-Item -LiteralPath $source -Destination $staging
         }
     } else { & (Join-Path $PSScriptRoot 'Build.ps1') -OutputDirectory $staging }

@@ -38,9 +38,9 @@ namespace TiBackUp
     internal sealed class Dashboard : Form
     {
         private readonly ListBox jobs = new ListBox { Dock = DockStyle.Fill, DrawMode = DrawMode.OwnerDrawFixed, IntegralHeight = false };
-        private readonly ListBox copies = new ListBox { Dock = DockStyle.Fill, HorizontalScrollbar = true };
+        private readonly ListBox copies = new ListBox { Dock = DockStyle.Fill, HorizontalScrollbar = true, IntegralHeight = false, BorderStyle = BorderStyle.FixedSingle };
         private readonly TextBox log = new TextBox { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true,
-            WordWrap = false, ScrollBars = ScrollBars.Both };
+            WordWrap = false, ScrollBars = ScrollBars.Both, BorderStyle = BorderStyle.FixedSingle };
         private readonly Label status = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft };
         private readonly Timer timer = new Timer { Interval = 1000 };
         private readonly Dictionary<Guid, JobRunState> jobStates = new Dictionary<Guid, JobRunState>();
@@ -58,55 +58,155 @@ namespace TiBackUp
             ClientSize = new Size(960, 610);
             MinimumSize = new Size(800, 470);
             StartPosition = FormStartPosition.CenterScreen;
-            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(16), ColumnCount = 2 };
-            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 240));
+            AutoScaleMode = AutoScaleMode.Font;
+            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(12), ColumnCount = 3, RowCount = 3 };
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 178));
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 224));
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 36));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 43));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
-            var title = new Label { Text = "TiBackUp — резервное копирование", Dock = DockStyle.Fill,
-                Font = new Font("Segoe UI Semibold", 17), ForeColor = Color.FromArgb(24, 55, 75) };
-            layout.Controls.Add(title, 0, 0);
-            layout.SetColumnSpan(title, 2);
-            var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false };
-            foreach (Button item in new[] { Button("Новое", () => Edit(null)), Button("Изменить", () => Edit(Selected)),
-                Button("Запустить", Queue), Button("Удалить", Delete), Button("Импорт APBackUp", Import),
-                Button("О программе", ShowAbout) })
-                actions.Controls.Add(item);
-            layout.Controls.Add(actions, 0, 1);
-            layout.SetColumnSpan(actions, 2);
 
+            var title = new Label { Text = "TiBackUp", Dock = DockStyle.Fill,
+                Font = new Font("Segoe UI Semibold", 18), TextAlign = ContentAlignment.MiddleLeft };
+            layout.Controls.Add(title, 0, 0);
+            layout.SetColumnSpan(title, 3);
+
+            var sidebar = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown,
+                WrapContents = false, AutoScroll = true, Padding = new Padding(0, 0, 6, 0) };
+            layout.Controls.Add(sidebar, 0, 1);
+            var heading = new Label { Text = "Задания", Dock = DockStyle.Fill,
+                Font = new Font("Segoe UI Semibold", 12), TextAlign = ContentAlignment.MiddleLeft };
+            var jobPanel = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2,
+                Padding = new Padding(4) };
+            jobPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 36));
+            jobPanel.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             jobs.Font = Font;
-            jobs.ItemHeight = Math.Max(24, Font.Height + 8);
+            jobs.ItemHeight = Math.Max(32, Font.Height + 12);
+            Shown += delegate { jobs.ItemHeight = Math.Max(jobs.ItemHeight, jobs.Font.Height + 12); };
+            jobs.BorderStyle = BorderStyle.FixedSingle;
             jobs.AccessibleDescription = "Жёлтый кружок — выполняется; зелёная галочка — успешно; красный кружок — ошибка.";
             jobs.DrawItem += DrawJob;
-            layout.Controls.Add(jobs, 0, 2);
-            var tabs = new TabControl { Dock = DockStyle.Fill };
-            var recovery = new TabPage("Копии и восстановление") { Padding = new Padding(8) };
-            var recoveryPanel = new TableLayoutPanel { ColumnCount = 1, Dock = DockStyle.Fill };
-            recoveryPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
+            jobPanel.Controls.Add(heading, 0, 0);
+            jobPanel.Controls.Add(jobs, 0, 1);
+            layout.Controls.Add(jobPanel, 1, 1);
+
+            var work = new Panel { Dock = DockStyle.Fill, Padding = new Padding(8, 0, 0, 0) };
+            layout.Controls.Add(work, 2, 1);
+            var jobActions = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3 };
+            jobActions.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
+            jobActions.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            jobActions.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            jobActions.Controls.Add(new Label { Text = "Управление заданиями", Dock = DockStyle.Fill,
+                Font = new Font("Segoe UI Semibold", 14), TextAlign = ContentAlignment.MiddleLeft }, 0, 0);
+            var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true };
+            foreach (Button item in new[] { Button("Новое задание", () => Edit(null)), Button("Изменить", () => Edit(Selected)),
+                Button("Запустить", Queue), Button("Удалить", Delete), Button("Импорт APBackUp", Import) })
+                actions.Controls.Add(item);
+            actions.Controls[0].Tag = "primary";
+            jobActions.Controls.Add(actions, 0, 1);
+            var details = new TextBox { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, WordWrap = true, ScrollBars = ScrollBars.Vertical, BorderStyle = BorderStyle.FixedSingle, TabStop = false };
+            jobActions.Controls.Add(details, 0, 2);
+            Action updateDetails = delegate {
+                Job job = Selected;
+                details.Text = job == null ? "Выберите или создайте задание." :
+                    job.Name + "\r\n\r\nИсточники:\r\n" + job.Sources +
+                    "\r\n\r\nНазначение:\r\n" + job.Destination;
+            };
+            jobs.SelectedIndexChanged += delegate { updateDetails(); };
+
+            var recoveryPanel = new TableLayoutPanel { ColumnCount = 1, RowCount = 3, Dock = DockStyle.Fill };
+            recoveryPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
+            recoveryPanel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             recoveryPanel.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            var recoveryActions = new FlowLayoutPanel { Dock = DockStyle.Fill };
+            recoveryPanel.Controls.Add(new Label { Text = "Копии и восстановление", Dock = DockStyle.Fill,
+                Font = new Font("Segoe UI Semibold", 14), TextAlign = ContentAlignment.MiddleLeft }, 0, 0);
+            var recoveryActions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true };
             recoveryActions.Controls.Add(Button("Обновить", () => RefreshCopies(true)));
-            recoveryActions.Controls.Add(Button("Восстановить копию", RestoreSelected));
-            recoveryPanel.Controls.Add(recoveryActions, 0, 0);
-            recoveryPanel.Controls.Add(copies, 0, 1);
-            recovery.Controls.Add(recoveryPanel);
-            var journal = new TabPage("Журнал") { Padding = new Padding(8) };
-            var journalPanel = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1 };
+            var restoreButton = Button("Восстановить копию", RestoreSelected);
+            restoreButton.Tag = "primary";
+            restoreButton.Enabled = false;
+            copies.SelectedIndexChanged += delegate { restoreButton.Enabled = copies.SelectedItem is BackupCopy; };
+            recoveryActions.Controls.Add(restoreButton);
+            recoveryPanel.Controls.Add(recoveryActions, 0, 1);
+            recoveryPanel.Controls.Add(copies, 0, 2);
+            var journalPanel = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3 };
+            journalPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
             journalPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
             journalPanel.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            journalPanel.Controls.Add(allLogs, 0, 0);
-            journalPanel.Controls.Add(log, 0, 1);
-            journal.Controls.Add(journalPanel);
+            journalPanel.Controls.Add(new Label { Text = "Журнал", Dock = DockStyle.Fill,
+                Font = new Font("Segoe UI Semibold", 14), TextAlign = ContentAlignment.MiddleLeft }, 0, 0);
+            journalPanel.Controls.Add(allLogs, 0, 1);
+            log.Font = new Font("Consolas", 10);
+            journalPanel.Controls.Add(log, 0, 2);
             allLogs.CheckedChanged += delegate { logLength = -1; RefreshLog(); };
-            tabs.TabPages.Add(recovery);
-            tabs.TabPages.Add(journal);
-            layout.Controls.Add(tabs, 1, 2);
-            layout.Controls.Add(status, 0, 3);
-            layout.SetColumnSpan(status, 2);
+
+            Control[] pages = { jobActions, recoveryPanel, journalPanel };
+            foreach (Control page in pages) work.Controls.Add(page);
+            var navigation = new List<Button>();
+            var tips = new ToolTip();
+            FormClosed += delegate { tips.Dispose(); };
+            Action<int> navigate = delegate(int index) {
+                for (int i = 0; i < pages.Length; i++)
+                {
+                    pages[i].Visible = i == index;
+                    navigation[i].Tag = i == index ? "selected-nav" : "nav";
+                }
+                pages[index].BringToFront();
+                UiTheme.Apply(this);
+            };
+            string[] labels = { "Задания", "Копии", "Журнал", "Сменить тему", "О программе" };
+            string[] glyphs = { "\uE8FD", "\uE8B7", "\uE8A5", "\uE790", "\uE946" };
+            for (int i = 0; i < labels.Length; i++)
+            {
+                int index = i;
+                var nav = Button(labels[i], delegate {
+                    if (index < 3) navigate(index);
+                    else if (index == 3) UiTheme.Toggle();
+                    else ShowAbout();
+                });
+                nav.AutoSize = false;
+                nav.Size = new Size(158, 38);
+                nav.TextAlign = ContentAlignment.MiddleLeft;
+                nav.AccessibleName = labels[i];
+                nav.Tag = "nav";
+                tips.SetToolTip(nav, labels[i]);
+                navigation.Add(nav);
+                sidebar.Controls.Add(nav);
+            }
+            bool collapsed = false;
+            float expandedWidth = 0;
+            int expandedButtonWidth = 0;
+            var iconFont = new Font("Segoe MDL2 Assets", 12);
+            FormClosed += delegate { iconFont.Dispose(); };
+            var collapse = Button("Свернуть", delegate {
+                if (!collapsed)
+                {
+                    expandedWidth = layout.ColumnStyles[0].Width;
+                    expandedButtonWidth = navigation[0].Width;
+                }
+                collapsed = !collapsed;
+                layout.ColumnStyles[0].Width = collapsed ? expandedWidth * 58f / 178f : expandedWidth;
+                for (int i = 0; i < navigation.Count; i++)
+                {
+                    navigation[i].Width = collapsed ? Math.Max(1, (int)Math.Round(expandedButtonWidth * 40.0 / 158.0)) : expandedButtonWidth;
+                    navigation[i].Text = collapsed ? glyphs[i] : labels[i];
+                    navigation[i].Font = collapsed ? iconFont : Font;
+                    navigation[i].TextAlign = collapsed ? ContentAlignment.MiddleCenter : ContentAlignment.MiddleLeft;
+                }
+            });
+            collapse.AutoSize = false;
+            collapse.Size = new Size(40, 36);
+            collapse.Text = "\u2630";
+            collapse.AccessibleName = "Свернуть или развернуть меню";
+            tips.SetToolTip(collapse, collapse.AccessibleName);
+            sidebar.Controls.Add(collapse);
+            sidebar.Controls.SetChildIndex(collapse, 0);
+            collapse.Tag = "nav";
+            layout.Controls.Add(status, 0, 2);
+            layout.SetColumnSpan(status, 3);
             Controls.Add(layout);
+            navigate(0);
             jobs.SelectedIndexChanged += delegate
             {
                 if (updating) return;
@@ -118,10 +218,12 @@ namespace TiBackUp
             timer.Tick += delegate { RefreshStatus(); RefreshJobStates(); RefreshLog(); };
             FormClosed += delegate { timer.Dispose(); };
             Reload(Guid.Empty);
+            updateDetails();
             RefreshStatus();
             RefreshJobStates();
             RefreshLog();
             timer.Start();
+            UiTheme.Apply(this);
         }
 
         private void ShowAbout()
@@ -275,7 +377,11 @@ namespace TiBackUp
             using (var file = new OpenFileDialog { Filter = "Задания APBackUp (*.bpd;*.ini)|*.bpd;*.ini|Все файлы|*.*" })
                 if (file.ShowDialog(this) == DialogResult.OK)
                 {
-                    using (var form = new ImportForm(IniSection.Read(file.FileName))) form.ShowDialog(this);
+                    using (var form = new ImportForm(IniSection.Read(file.FileName)))
+                    {
+                        UiTheme.Apply(form);
+                        form.ShowDialog(this);
+                    }
                     Reload(Guid.Empty);
                 }
         }
@@ -469,6 +575,7 @@ namespace TiBackUp
             buttons.Controls.Add(close);
             layout.Controls.Add(buttons, 0, 5);
             Controls.Add(layout);
+            UiTheme.Apply(this);
             AcceptButton = close;
             CancelButton = close;
         }
@@ -532,17 +639,27 @@ namespace TiBackUp
             Text = "Настройки задания";
             Font = new Font("Segoe UI", 10);
             StartPosition = FormStartPosition.CenterParent;
-            FormBorderStyle = FormBorderStyle.FixedDialog;
-            MaximizeBox = false;
-            ClientSize = new Size(820, 730);
+            FormBorderStyle = FormBorderStyle.Sizable;
+            MaximizeBox = true;
+            MinimizeBox = false;
+            ClientSize = new Size(820, 660);
+            MinimumSize = new Size(720, 440);
             AutoScaleMode = AutoScaleMode.Font;
-            var form = new TableLayoutPanel { Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(12), ColumnCount = 2 };
+            var shell = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Padding = new Padding(12) };
+            shell.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            shell.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
+            var scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
+            var form = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(4, 4, 12, 4), ColumnCount = 2, RowCount = 18 };
             form.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 175));
             form.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            foreach (int size in new[] { 38, 132, 42, 38, 62, 40, 40, 40, 42, 44, 40, 40, 40, 46 })
+            foreach (int size in new[] { 36, 38, 36, 148, 42, 38, 40, 36, 62, 40, 40, 40, 40, 40, 36, 42, 44, 40 })
                 form.RowStyles.Add(new RowStyle(SizeType.Absolute, size));
-            Row(form, 0, "Название", name);
-            var sourceButtons = new FlowLayoutPanel { Dock = DockStyle.Fill };
+            Section(form, 0, "Основное");
+            Section(form, 2, "Источники и назначение");
+            Section(form, 7, "Копирование и хранение");
+            Section(form, 14, "Расписание");
+            Row(form, 1, "Название", name);
+            var sourceButtons = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = true, AutoScroll = true };
             var addFolder = new Button { Text = "Папка…", AutoSize = true };
             var addFile = new Button { Text = "Файлы…", AutoSize = true };
             var addPath = new Button { Text = "Путь или маска…", AutoSize = true };
@@ -567,11 +684,11 @@ namespace TiBackUp
             sourceButtons.Controls.AddRange(new Control[] { addFolder, addFile, addPath, removePath });
             var sourcePanel = new TableLayoutPanel { Dock = DockStyle.Fill };
             sourcePanel.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            sourcePanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 37));
+            sourcePanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 44));
             sources.Dock = DockStyle.Fill;
             sourcePanel.Controls.Add(sources, 0, 0);
             sourcePanel.Controls.Add(sourceButtons, 0, 1);
-            Row(form, 1, "Источники", sourcePanel);
+            Row(form, 3, "Источники", sourcePanel);
             var targetPanel = new TableLayoutPanel { ColumnCount = 2, Dock = DockStyle.Fill };
             targetPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             targetPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 100));
@@ -584,26 +701,26 @@ namespace TiBackUp
             };
             targetPanel.Controls.Add(destination, 0, 0);
             targetPanel.Controls.Add(browse, 1, 0);
-            Row(form, 2, "Куда сохранять", targetPanel);
-            Row(form, 3, "Исключения через ;", exclude);
+            Row(form, 4, "Куда сохранять", targetPanel);
+            Row(form, 5, "Исключения через ;", exclude);
             var maskPanel = new TableLayoutPanel { ColumnCount = 1 };
             maskPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 29));
             archiveMask.Dock = DockStyle.Fill;
             maskPanel.Controls.Add(archiveMask, 0, 0);
             maskPanel.Controls.Add(new Label { Text = "{name} — задание, {date} — ГГГГММДД, {time} — ЧЧММСС",
                 Dock = DockStyle.Fill }, 0, 1);
-            Row(form, 4, "Маска имени копии", maskPanel);
-            Row(form, 5, "Параметры", Flow(zip, verify));
+            Row(form, 8, "Маска имени копии", maskPanel);
+            Row(form, 9, "Параметры", Flow(zip, verify));
             Row(form, 6, "", Flow(recursive, copyOpenFiles));
-            Row(form, 7, "Хранить копий", Flow(keep, new Label { Text = "0 — хранить все", AutoSize = true, Margin = new Padding(8, 6, 0, 0) }));
-            Row(form, 8, "Расписание", Flow(enable, at, new Label { Text = "ЧЧ:ММ, время Windows", AutoSize = true, Margin = new Padding(4, 6, 0, 0) }));
+            Row(form, 12, "Хранить копий", Flow(keep, new Label { Text = "0 — хранить все", AutoSize = true, Margin = new Padding(8, 6, 0, 0) }));
+            Row(form, 15, "Расписание", Flow(enable, at, new Label { Text = "ЧЧ:ММ, время Windows", AutoSize = true, Margin = new Padding(4, 6, 0, 0) }));
             repeat.Items.AddRange(new object[] { "День / дней", "Неделю / недель", "Месяц / месяцев" });
             repeat.SelectedIndex = job.Repeat == RepeatUnit.Weeks ? 1 : job.Repeat == RepeatUnit.Months ? 2 : 0;
             every.Value = Math.Max(1, Math.Min(999, job.Every));
             DateTime anchor = job.Repeat == RepeatUnit.Legacy ? DateTime.Today : job.StartDate.Date;
             startDate.Value = anchor < startDate.MinDate ? startDate.MinDate : anchor > startDate.MaxDate ? startDate.MaxDate : anchor;
-            Row(form, 9, "Повторять каждые", Flow(every, repeat));
-            Row(form, 10, "Дата начала", Flow(startDate));
+            Row(form, 16, "Повторять каждые", Flow(every, repeat));
+            Row(form, 17, "Дата начала", Flow(startDate));
             enable.CheckedChanged += delegate { every.Enabled = repeat.Enabled = startDate.Enabled = enable.Checked; };
             var save = new Button { Text = "Сохранить", AutoSize = true };
             var cancel = new Button { Text = "Отмена", AutoSize = true, DialogResult = DialogResult.Cancel };
@@ -611,21 +728,33 @@ namespace TiBackUp
             compression.Items.AddRange(new object[] { "Без сжатия", "Быстрое", "Оптимальное" });
             compression.SelectedIndex = job.Compression == System.IO.Compression.CompressionLevel.NoCompression ? 0 :
                 job.Compression == System.IO.Compression.CompressionLevel.Fastest ? 1 : 2;
-            Row(form, 11, "Качество сжатия", Flow(compression));
-            Row(form, 12, "", Flow(deleteSources));
+            Row(form, 10, "Качество сжатия", Flow(compression));
+            var hint = new Label { Text = "Удаление оригиналов требует подтверждения.", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, Tag = "muted" };
+            form.Controls.Add(hint, 1, 11);
+            deleteSources.Tag = "danger";
+            Row(form, 13, "", Flow(deleteSources));
             var network = new Button { Text = "Сетевой доступ…", AutoSize = true };
             network.Click += delegate {
                 try
                 {
                     using (var dialog = new NetworkEditor(credentials,
                         Store.SourceLines(String.Join(Environment.NewLine, sources.Items.Cast<string>())), destination.Text))
+                    {
+                        UiTheme.Apply(dialog);
                         if (dialog.ShowDialog(this) == DialogResult.OK) { credentials = dialog.Records; credentialsChanged = true; }
+                    }
                 }
                 catch (ArgumentException error) { MessageBox.Show(this, error.Message, Text); }
             };
-            Row(form, 13, "", Flow(save, cancel, network));
+            save.Tag = "primary";
+            var footer = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, WrapContents = false, Padding = new Padding(0, 5, 0, 0) };
+            footer.Controls.AddRange(new Control[] { save, cancel, network });
+            scroll.Controls.Add(form);
+            shell.Controls.Add(scroll, 0, 0);
+            shell.Controls.Add(footer, 0, 1);
             CancelButton = cancel;
-            Controls.Add(form);
+            Controls.Add(shell);
+            UiTheme.Apply(this);
             name.Text = job.Name;
             Append(Store.SourceLines(job.Sources));
             destination.Text = job.Destination;
@@ -678,6 +807,7 @@ namespace TiBackUp
                 dialog.Controls.Add(new Label { Text = @"Один путь на строку, например D:\Work\*.docx",
                     Height = 28, Dock = DockStyle.Top });
                 dialog.CancelButton = cancel;
+                UiTheme.Apply(dialog);
                 if (dialog.ShowDialog(this) != DialogResult.OK) return;
                 string[] paths = Store.SourceLines(input.Text).ToArray();
                 if (paths.Length == 0) return;
@@ -695,9 +825,16 @@ namespace TiBackUp
 
         private static FlowLayoutPanel Flow(params Control[] items)
         {
-            var flow = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false };
+            var flow = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, AutoScroll = true };
             flow.Controls.AddRange(items);
             return flow;
+        }
+
+        private static void Section(TableLayoutPanel form, int row, string title)
+        {
+            var heading = new Label { Text = title, Dock = DockStyle.Fill, Font = new Font("Segoe UI Semibold", 12), TextAlign = ContentAlignment.MiddleLeft, Tag = "heading" };
+            form.Controls.Add(heading, 0, row);
+            form.SetColumnSpan(heading, 2);
         }
 
         private static void Row(TableLayoutPanel form, int row, string label, Control field)
