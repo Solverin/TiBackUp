@@ -66,11 +66,19 @@ jobs:
           if ($setupVersion -ne $version) { throw "Installer version mismatch: $setupVersion (expected $version)" }
           Write-Host "TiBackUpSetup.exe : $setupVersion ($($setup.Length) bytes)"
           $zip = "TiBackUp-Windows-$label.zip"
-          $inputs = @('Install.cmd', 'Install.ps1', 'Uninstall.cmd', 'Uninstall.ps1', 'Build.cmd', 'Build.ps1', 'BuildSetup.cmd', 'BuildSetup.ps1', 'Setup.iss', 'README.md', 'src', 'tests')
+          $inputs = @('Install.cmd', 'Install.ps1', 'Uninstall.cmd', 'Uninstall.ps1', 'Build.cmd', 'Build.ps1', 'BuildSetup.cmd', 'BuildSetup.ps1', 'Setup.iss', 'README.md', 'LICENSE', 'SECURITY.md', 'CONTRIBUTING.md', 'src', 'tests')
           foreach ($item in $inputs) { if (-not (Test-Path -LiteralPath $item)) { throw "Missing source package input: $item" } }
           Compress-Archive -LiteralPath $inputs -DestinationPath $zip -Force
           $check = Join-Path $env:RUNNER_TEMP 'TiBackUp-source-check'
           Expand-Archive -LiteralPath $zip -DestinationPath $check -Force
+          $licenseText = [IO.File]::ReadAllText((Resolve-Path 'LICENSE').Path)
+          if ($licenseText -cne [IO.File]::ReadAllText((Join-Path $check 'LICENSE'))) { throw 'Source ZIP license mismatch' }
+          foreach ($binary in @('dist\TiBackUp.exe','dist\TiBackUpService.exe')) {
+            $assembly = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes((Resolve-Path $binary).Path))
+            $reader = [IO.StreamReader]::new($assembly.GetManifestResourceStream('TiBackUp.LICENSE'))
+            try { if ($reader.ReadToEnd() -cne $licenseText) { throw "License mismatch in $binary" } }
+            finally { $reader.Dispose() }
+          }
           & (Join-Path $check 'Build.ps1')
           & (Join-Path $check 'tests/Schedule.Tests.ps1')
           foreach ($name in @('TiBackUp.exe','TiBackUpService.exe')) {

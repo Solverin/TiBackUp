@@ -511,9 +511,7 @@ namespace TiBackUp
             Text = "О программе TiBackUp";
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             Font = new Font("Segoe UI", 10);
-            ClientSize = new Size(480, 300);
-            MinimumSize = new Size(480, 300);
-            MaximumSize = new Size(480, 300);
+            ClientSize = new Size(500, 356);
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             MinimizeBox = false;
@@ -524,11 +522,12 @@ namespace TiBackUp
                 Dock = DockStyle.Fill,
                 Padding = new Padding(22),
                 ColumnCount = 1,
-                RowCount = 6
+                RowCount = 7
             };
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 52));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
@@ -558,11 +557,17 @@ namespace TiBackUp
             layout.Controls.Add(Link("GitHub — исходный код и релизы", GitHubUrl), 0, 3);
             layout.Controls.Add(new Label
             {
-                Text = "Издатель: TiBackUp Project",
+                Text = "© 2026 TiBackUp Project. Программа без гарантий.",
                 Dock = DockStyle.Fill,
                 TextAlign = ContentAlignment.MiddleLeft,
                 ForeColor = SystemColors.GrayText
-            }, 0, 4);
+            }, 0, 5);
+            var license = new LinkLabel {
+                Text = "Лицензия GNU GPL v3 (GPL-3.0-only)",
+                Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft
+            };
+            license.LinkClicked += delegate { ShowLicense(); };
+            layout.Controls.Add(license, 0, 4);
 
             var close = new Button
             {
@@ -573,11 +578,33 @@ namespace TiBackUp
             };
             var buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft };
             buttons.Controls.Add(close);
-            layout.Controls.Add(buttons, 0, 5);
+            layout.Controls.Add(buttons, 0, 6);
             Controls.Add(layout);
             UiTheme.Apply(this);
             AcceptButton = close;
             CancelButton = close;
+        }
+
+        private void ShowLicense()
+        {
+            using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("TiBackUp.LICENSE"))
+            using (var reader = new StreamReader(stream))
+            using (var dialog = new Form {
+                Text = "GNU General Public License v3.0",
+                StartPosition = FormStartPosition.CenterParent,
+                ClientSize = new Size(760, 540), MinimizeBox = false
+            })
+            {
+                var body = new TextBox {
+                    Multiline = true, ReadOnly = true, Dock = DockStyle.Fill,
+                    ScrollBars = ScrollBars.Both, WordWrap = false, MaxLength = 0,
+                    Font = new Font(FontFamily.GenericMonospace, 10),
+                    Text = reader.ReadToEnd().Replace("\r\n", "\n").Replace("\n", Environment.NewLine)
+                };
+                dialog.Controls.Add(body);
+                UiTheme.Apply(dialog);
+                dialog.ShowDialog(this);
+            }
         }
 
         private static LinkLabel Link(string caption, string address)

@@ -1,8 +1,9 @@
-﻿#define MyAppVersion "1.5.2"
+﻿#define MyAppVersion "1.5.3"
 [Setup]
 AppId=TiBackUp
 AppName=TiBackUp
 AppVersion={#MyAppVersion}
+LicenseFile=LICENSE
 AppPublisher=TiBackUp Project
 DefaultDirName={autopf}\TiBackUp
 CreateAppDir=no
@@ -17,7 +18,7 @@ SetupIconFile=src\TiBackUp.ico
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
-VersionInfoVersion=1.5.2.0
+VersionInfoVersion=1.5.3.0
 VersionInfoCompany=TiBackUp Project
 VersionInfoCopyright=Copyright (c) TiBackUp Project 2026
 [Languages]
