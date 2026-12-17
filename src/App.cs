@@ -669,24 +669,32 @@ namespace TiBackUp
             FormBorderStyle = FormBorderStyle.Sizable;
             MaximizeBox = true;
             MinimizeBox = false;
-            ClientSize = new Size(820, 660);
-            MinimumSize = new Size(720, 440);
             AutoScaleMode = AutoScaleMode.Font;
-            var shell = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Padding = new Padding(12) };
+            ClientSize = new Size(1020, 560);
+            MinimumSize = SizeFromClientSize(new Size(980, 550));
+            var shell = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, Padding = new Padding(12, 8, 12, 8) };
+            shell.RowStyles.Add(new RowStyle(SizeType.Absolute, 310));
             shell.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            shell.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
-            var scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
-            var form = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(4, 4, 12, 4), ColumnCount = 2, RowCount = 18 };
-            form.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 175));
-            form.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            foreach (int size in new[] { 36, 38, 36, 148, 42, 38, 40, 36, 62, 40, 40, 40, 40, 40, 36, 42, 44, 40 })
-                form.RowStyles.Add(new RowStyle(SizeType.Absolute, size));
-            Section(form, 0, "Основное");
-            Section(form, 2, "Источники и назначение");
-            Section(form, 7, "Копирование и хранение");
-            Section(form, 14, "Расписание");
+            shell.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
+
+            // Keep paths full-width; use the bottom half for two independent settings groups.
+            var form = SettingsGrid(156, 28, 30, 110, 32, 30, 28, 52);
+            Section(form, 0, "Основное и пути");
             Row(form, 1, "Название", name);
-            var sourceButtons = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = true, AutoScroll = true };
+
+            var groups = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = new Padding(0) };
+            groups.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 59));
+            groups.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 41));
+            groups.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            var copying = SettingsGrid(156, 28, 30, 30, 30, 30, 24);
+            copying.Margin = new Padding(0, 0, 12, 0);
+            var schedule = SettingsGrid(116, 28, 30, 30, 30, 32);
+            groups.Controls.Add(copying, 0, 0);
+            groups.Controls.Add(schedule, 1, 0);
+            Section(copying, 0, "Копирование и хранение");
+            Section(schedule, 0, "Расписание");
+
+            var sourceButtons = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, Margin = new Padding(0) };
             var addFolder = new Button { Text = "Папка…", AutoSize = true };
             var addFile = new Button { Text = "Файлы…", AutoSize = true };
             var addPath = new Button { Text = "Путь или маска…", AutoSize = true };
@@ -709,18 +717,19 @@ namespace TiBackUp
             };
             sources.DoubleClick += delegate { if (sources.SelectedIndices.Count == 1) EnterSources(sources.SelectedIndex); };
             sourceButtons.Controls.AddRange(new Control[] { addFolder, addFile, addPath, removePath });
-            var sourcePanel = new TableLayoutPanel { Dock = DockStyle.Fill };
+            var sourcePanel = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Margin = new Padding(0) };
+            sourcePanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             sourcePanel.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            sourcePanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 44));
+            sourcePanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
             sources.Dock = DockStyle.Fill;
             sourcePanel.Controls.Add(sources, 0, 0);
             sourcePanel.Controls.Add(sourceButtons, 0, 1);
-            Row(form, 3, "Источники", sourcePanel);
-            var targetPanel = new TableLayoutPanel { ColumnCount = 2, Dock = DockStyle.Fill };
+            Row(form, 2, "Источники", sourcePanel);
+            var targetPanel = new TableLayoutPanel { ColumnCount = 2, RowCount = 1, Dock = DockStyle.Fill, Margin = new Padding(0) };
             targetPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             targetPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 100));
             destination.Dock = DockStyle.Fill;
-            var browse = new Button { Text = "Выбрать…", AutoSize = true };
+            var browse = new Button { Text = "Выбрать…", Dock = DockStyle.Fill, Margin = new Padding(3, 1, 3, 1) };
             browse.Click += delegate
             {
                 using (var dialog = new FolderBrowserDialog())
@@ -728,26 +737,29 @@ namespace TiBackUp
             };
             targetPanel.Controls.Add(destination, 0, 0);
             targetPanel.Controls.Add(browse, 1, 0);
-            Row(form, 4, "Куда сохранять", targetPanel);
-            Row(form, 5, "Исключения через ;", exclude);
-            var maskPanel = new TableLayoutPanel { ColumnCount = 1 };
-            maskPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 29));
+            Row(form, 3, "Куда сохранять", targetPanel);
+            Row(form, 4, "Исключения через ;", exclude);
+            var maskPanel = new TableLayoutPanel { ColumnCount = 1, RowCount = 2, Margin = new Padding(0) };
+            maskPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            maskPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 28));
+            maskPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
             archiveMask.Dock = DockStyle.Fill;
             maskPanel.Controls.Add(archiveMask, 0, 0);
             maskPanel.Controls.Add(new Label { Text = "{name} — задание, {date} — ГГГГММДД, {time} — ЧЧММСС",
-                Dock = DockStyle.Fill }, 0, 1);
-            Row(form, 8, "Маска имени копии", maskPanel);
-            Row(form, 9, "Параметры", Flow(zip, verify));
-            Row(form, 6, "", Flow(recursive, copyOpenFiles));
-            Row(form, 12, "Хранить копий", Flow(keep, new Label { Text = "0 — хранить все", AutoSize = true, Margin = new Padding(8, 6, 0, 0) }));
-            Row(form, 15, "Расписание", Flow(enable, at, new Label { Text = "ЧЧ:ММ, время Windows", AutoSize = true, Margin = new Padding(4, 6, 0, 0) }));
+                Dock = DockStyle.Fill, Tag = "muted" }, 0, 1);
+            Row(form, 6, "Маска имени копии", maskPanel);
+            Row(form, 5, "", Flow(recursive, copyOpenFiles));
+            WideRow(copying, 1, Flow(zip, verify));
+            Row(copying, 3, "Хранить копий", Flow(keep, new Label { Text = "0 — хранить все", AutoSize = true, Margin = new Padding(8, 5, 0, 0) }));
+            WideRow(schedule, 1, Flow(enable));
+            Row(schedule, 2, "Время запуска", Flow(at, new Label { Text = "ЧЧ:ММ, время Windows", AutoSize = true, Margin = new Padding(4, 4, 0, 0) }));
             repeat.Items.AddRange(new object[] { "День / дней", "Неделю / недель", "Месяц / месяцев" });
             repeat.SelectedIndex = job.Repeat == RepeatUnit.Weeks ? 1 : job.Repeat == RepeatUnit.Months ? 2 : 0;
             every.Value = Math.Max(1, Math.Min(999, job.Every));
             DateTime anchor = job.Repeat == RepeatUnit.Legacy ? DateTime.Today : job.StartDate.Date;
             startDate.Value = anchor < startDate.MinDate ? startDate.MinDate : anchor > startDate.MaxDate ? startDate.MaxDate : anchor;
-            Row(form, 16, "Повторять каждые", Flow(every, repeat));
-            Row(form, 17, "Дата начала", Flow(startDate));
+            Row(schedule, 3, "Повторять", Flow(every, repeat));
+            Row(schedule, 4, "Дата начала", Flow(startDate));
             enable.CheckedChanged += delegate { every.Enabled = repeat.Enabled = startDate.Enabled = enable.Checked; };
             var save = new Button { Text = "Сохранить", AutoSize = true };
             var cancel = new Button { Text = "Отмена", AutoSize = true, DialogResult = DialogResult.Cancel };
@@ -755,11 +767,11 @@ namespace TiBackUp
             compression.Items.AddRange(new object[] { "Без сжатия", "Быстрое", "Оптимальное" });
             compression.SelectedIndex = job.Compression == System.IO.Compression.CompressionLevel.NoCompression ? 0 :
                 job.Compression == System.IO.Compression.CompressionLevel.Fastest ? 1 : 2;
-            Row(form, 10, "Качество сжатия", Flow(compression));
-            var hint = new Label { Text = "Удаление оригиналов требует подтверждения.", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, Tag = "muted" };
-            form.Controls.Add(hint, 1, 11);
+            Row(copying, 2, "Качество сжатия", Flow(compression));
             deleteSources.Tag = "danger";
-            Row(form, 13, "", Flow(deleteSources));
+            WideRow(copying, 4, Flow(deleteSources));
+            var hint = new Label { Text = "Удаление оригиналов требует подтверждения.", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, Tag = "muted" };
+            WideRow(copying, 5, hint);
             var network = new Button { Text = "Сетевой доступ…", AutoSize = true };
             network.Click += delegate {
                 try
@@ -774,11 +786,11 @@ namespace TiBackUp
                 catch (ArgumentException error) { MessageBox.Show(this, error.Message, Text); }
             };
             save.Tag = "primary";
-            var footer = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, WrapContents = false, Padding = new Padding(0, 5, 0, 0) };
+            var footer = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, WrapContents = false, Margin = new Padding(0), Padding = new Padding(0, 3, 0, 0) };
             footer.Controls.AddRange(new Control[] { save, cancel, network });
-            scroll.Controls.Add(form);
-            shell.Controls.Add(scroll, 0, 0);
-            shell.Controls.Add(footer, 0, 1);
+            shell.Controls.Add(form, 0, 0);
+            shell.Controls.Add(groups, 0, 1);
+            shell.Controls.Add(footer, 0, 2);
             CancelButton = cancel;
             Controls.Add(shell);
             UiTheme.Apply(this);
@@ -852,9 +864,27 @@ namespace TiBackUp
 
         private static FlowLayoutPanel Flow(params Control[] items)
         {
-            var flow = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, AutoScroll = true };
+            var flow = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, Margin = new Padding(0) };
             flow.Controls.AddRange(items);
             return flow;
+        }
+
+        private static TableLayoutPanel SettingsGrid(int labelWidth, params int[] rowHeights)
+        {
+            var grid = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = rowHeights.Length, Margin = new Padding(0) };
+            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, labelWidth));
+            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            foreach (int height in rowHeights)
+                grid.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
+            return grid;
+        }
+
+        private static void WideRow(TableLayoutPanel form, int row, Control field)
+        {
+            field.Dock = DockStyle.Fill;
+            field.TabIndex = row;
+            form.Controls.Add(field, 0, row);
+            form.SetColumnSpan(field, 2);
         }
 
         private static void Section(TableLayoutPanel form, int row, string title)
@@ -867,6 +897,7 @@ namespace TiBackUp
         private static void Row(TableLayoutPanel form, int row, string label, Control field)
         {
             field.Dock = DockStyle.Fill;
+            field.TabIndex = row;
             form.Controls.Add(new Label { Text = label, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft }, 0, row);
             form.Controls.Add(field, 1, row);
         }
