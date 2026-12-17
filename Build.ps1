@@ -27,4 +27,4 @@ New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
     & $compiler @options @references /define:SERVICE "/win32icon:$icon" "/out:$builtService" @sources
     if ($LASTEXITCODE -ne 0) { throw 'Сборка службы завершилась ошибкой.' }
 
-Write-Host "TiBackUp 1.5.3: $OutputDirectory"
+Write-Host "TiBackUp 1.5.4: $OutputDirectory"
